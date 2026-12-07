@@ -75,10 +75,14 @@ void Error_Handler(void);
 #define KEY3_GPIO_Port GPIOB
 #define M2_UART_TX_Pin GPIO_PIN_10
 #define M2_UART_TX_GPIO_Port GPIOB
-#define M2_UART_RX_Pin GPIO_PIN_11
-#define M2_UART_RX_GPIO_Port GPIOB
 #define LED_G_Pin GPIO_PIN_15
 #define LED_G_GPIO_Port GPIOA
+#define M2_UART_RX_Pin GPIO_PIN_11
+#define M2_UART_RX_GPIO_Port GPIOC
+#define M3_TX_Pin GPIO_PIN_12
+#define M3_TX_GPIO_Port GPIOC
+#define M3_RX_Pin GPIO_PIN_2
+#define M3_RX_GPIO_Port GPIOD
 #define ESP_UART_TX_Pin GPIO_PIN_5
 #define ESP_UART_TX_GPIO_Port GPIOD
 #define ESP_UART_RX_Pin GPIO_PIN_6
@@ -87,13 +91,9 @@ void Error_Handler(void);
 #define M1_UART_TX_GPIO_Port GPIOB
 #define M1_UART_RX_Pin GPIO_PIN_7
 #define M1_UART_RX_GPIO_Port GPIOB
-#define M3_UART_TX_Pin GPIO_PIN_6
-#define M3_UART_TX_GPIO_Port GPIOC
-#define M3_UART_RX_Pin GPIO_PIN_7
-#define M3_UART_RX_GPIO_Port GPIOC
 
 /* USER CODE BEGIN Private defines */
-/* M3 已切换至原生硬件 USART6 (PC6=TX, PC7=RX, AF8_USART6)，原 PD1/PD2 已释放 */
+/* M2: USART3 (PB10=TX, PC11=RX, AF7); M3: UART5 (PC12=TX, PD2=RX, AF8); 原 PB11/PC6/PC7 已释放 */
 /* USER CODE END Private defines */
 
 #ifdef __cplusplus

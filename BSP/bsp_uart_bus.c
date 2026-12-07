@@ -216,7 +216,7 @@ void BspUart_Init(void)
     s_uarts[BSP_UART_M1].tx_dma_buf   = s_m1_tx_dma;
     s_uarts[BSP_UART_M1].tx_dma_size  = (uint16_t)sizeof(s_m1_tx_dma);
 
-    /* M2 (CoreXY B): USART3 */
+    /* M2 (CoreXY B): USART3 (PB10=TX, PC11=RX) */
     s_uarts[BSP_UART_M2].huart        = &huart3;
     s_uarts[BSP_UART_M2].rx_dma_buf   = s_m2_rx_dma;
     s_uarts[BSP_UART_M2].rx_dma_size  = (uint16_t)sizeof(s_m2_rx_dma);
@@ -225,8 +225,8 @@ void BspUart_Init(void)
     s_uarts[BSP_UART_M2].tx_dma_buf   = s_m2_tx_dma;
     s_uarts[BSP_UART_M2].tx_dma_size  = (uint16_t)sizeof(s_m2_tx_dma);
 
-    /* M3 (Z轴丝杆): USART6 (PC6=TX, PC7=RX) */
-    s_uarts[BSP_UART_M3].huart        = &huart6;
+    /* M3 (Z轴丝杆): UART5 (PC12=TX, PD2=RX) */
+    s_uarts[BSP_UART_M3].huart        = &huart5;
     s_uarts[BSP_UART_M3].rx_dma_buf   = s_m3_rx_dma;
     s_uarts[BSP_UART_M3].rx_dma_size  = (uint16_t)sizeof(s_m3_rx_dma);
     s_uarts[BSP_UART_M3].tx_ring_buf  = s_m3_tx_ring;

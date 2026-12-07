@@ -13,7 +13,7 @@
   - `0x0800C000`（Sector 3, **16 KB**）：OTA 元数据区（记录版本、长度、CRC32 与升级状态）。
   - `0x08010000`（Sector 4~11, **960 KB**）：App 主固件槽，顶部 64 B SRAM (`0x2001FFC0`) 作为跨软复位信箱。
 - **4 路全双工硬件串口 + 8 路 DMA 总线**：
-  - `USART1`（M1 CoreXY A）、`USART3`（M2 CoreXY B）、`USART6`（M3 Z 轴丝杆）、`USART2`（ESP32-B 无线遥测、远控与 OTA）全部采用 **Circular RX DMA + IDLE 中断** 与 **软件环形队列链式 TX DMA**。
+  - `USART1`（M1 CoreXY A）、`USART3`（M2 CoreXY B）、`UART5`（M3 Z 轴丝杆）、`USART2`（ESP32-B 无线遥测、远控与 OTA）全部采用 **Circular RX DMA + IDLE 中断** 与 **软件环形队列链式 TX DMA**。
   - 支持急停命令高优先级插队（`BspUart_SendUrgent` 清空待发队列立即触发 DMA）、TX DMA 失败原样重试、以及串口 ORE/FE/NE 硬件错误后的主循环安全重装。
 - **双模式 ESP32 ↔ STM32 通信协议**：
   - 正常运行期采用规范文本协议（`$CMD/<seq>`、`$ACK`、`$NAK`、`$TEL`、`$EVT` + XOR 校验）；下发 `OTA_ENTER` 后安全急停软复位切入 Bootloader 二进制分片协议（`0xAA 0x55` + CRC16-CCITT + 全镜像 CRC32）。详见 [docs/esp32_stm32_protocol.md](docs/esp32_stm32_protocol.md)。
@@ -68,13 +68,13 @@ MT-Laser-printer/
 | 功能模块 | MCU 引脚 | 硬件外设 | DMA / 关键配置 |
 | :--- | :--- | :--- | :--- |
 | **电机 1（CoreXY A）** | `PB6` (TX), `PB7` (RX) | `USART1` (AF7) | 115200 8N1；RX `DMA2_S2_C4` (Circ 128B) / TX `DMA2_S7_C4` (Norm 128B 队列) |
-| **电机 2（CoreXY B）** | `PB10` (TX), `PB11` (RX) | `USART3` (AF7) | 115200 8N1；RX `DMA1_S1_C4` (Circ 128B) / TX `DMA1_S3_C4` (Norm 128B 队列) |
-| **电机 3（Z 轴丝杆）** | `PC6` (TX), `PC7` (RX) | `USART6` (AF8) | 115200 8N1；RX `DMA2_S1_C5` (Circ 128B) / TX `DMA2_S6_C5` (Norm 128B 队列) |
+| **电机 2（CoreXY B）** | `PB10` (TX), `PC11` (RX) | `USART3` (AF7) | 115200 8N1；RX `DMA1_S1_C4` (Circ 128B) / TX `DMA1_S3_C4` (Norm 128B 队列) |
+| **电机 3（Z 轴丝杆）** | `PC12` (TX), `PD2` (RX) | `UART5` (AF8) | 115200 8N1；RX `DMA1_S0_C4` (Circ 128B) / TX `DMA1_S7_C4` (Norm 128B 队列) |
 | **ESP32-B 无线桥接 / OTA** | `PD5` (TX), `PD6` (RX) | `USART2` (AF7) | 115200 8N1（OTA 可提速至 921600）；RX `DMA1_S5_C4` (Circ 512B) / TX `DMA1_S6_C4` (Norm 512B) |
 | **X / Y 限位开关** | `PC4` (`LIMIT_X`), `PE2` (`LIMIT_Y`) | GPIO 上拉输入 + `TIM6` | **常闭 (NC) 断线安全型**：低电平正常，高电平（撞开或断线）立即急停 |
 | **6 路实体按键** | `PA6`(K1), `PA5`(K2), `PB1`(K3), `PB0`(K4), `PA7`(K5), `PC5`(K6) | GPIO 上拉输入 + `TIM6` | 低电平有效，12 ms 积分消抖（K1 急停/锁轴兼 Bootloader 救援键） |
 | **状态灯 & 调试口** | `PA15` (`LED_G`), `PA13` (`SWDIO`), `PA14` (`SWCLK`), `PH0/PH1` (8MHz HSE) | GPIO / SWD / RCC | App 上电双闪；Bootloader 待机 5 Hz / 写片 12.5 Hz 闪烁 |
-| **空闲备用 IO** | `PD0~PD4`, `PB3~PB5`, `PB8~PB9`, `PB12~PB13` | 未占用（共 12 根） | 预留用于激光 PWM 调功、安全门锁、Z 轴上下限位等扩展 |
+| **空闲备用 IO** | `PD0~PD1`, `PD3~PD4`, `PB3~PB5`, `PB8~PB9`, `PB11~PB13`, `PC6~PC7` | 未占用（共 14 根） | 预留用于激光 PWM 调功、安全门锁、Z 轴上下限位等扩展 |
 
 ---
 

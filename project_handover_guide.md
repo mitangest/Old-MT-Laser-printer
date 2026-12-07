@@ -143,8 +143,8 @@ flowchart LR
 | 逻辑通道 | 外设与引脚 | 波特率 | RX DMA（模式 / 缓冲 / DMA优先级） | TX DMA（模式 / 软件队列 / 块缓冲 / DMA优先级） |
 | :--- | :--- | :---: | :--- | :--- |
 | `BSP_UART_M1` (CoreXY A) | `USART1` (`PB6` TX / `PB7` RX, AF7) | 115200 | `DMA2_Stream2_Ch4` / Circular / 128 B / Medium | `DMA2_Stream7_Ch4` / Normal / 128 B 队列 + 64 B 块 / Low |
-| `BSP_UART_M2` (CoreXY B) | `USART3` (`PB10` TX / `PB11` RX, AF7) | 115200 | `DMA1_Stream1_Ch4` / Circular / 128 B / Medium | `DMA1_Stream3_Ch4` / Normal / 128 B 队列 + 64 B 块 / Low |
-| `BSP_UART_M3` (Z 轴丝杆) | `USART6` (`PC6` TX / `PC7` RX, AF8) | 115200 | `DMA2_Stream1_Ch5` / Circular / 128 B / Medium | `DMA2_Stream6_Ch5` / Normal / 128 B 队列 + 64 B 块 / Low |
+| `BSP_UART_M2` (CoreXY B) | `USART3` (`PB10` TX / `PC11` RX, AF7) | 115200 | `DMA1_Stream1_Ch4` / Circular / 128 B / Medium | `DMA1_Stream3_Ch4` / Normal / 128 B 队列 + 64 B 块 / Low |
+| `BSP_UART_M3` (Z 轴丝杆) | `UART5` (`PC12` TX / `PD2` RX, AF8) | 115200 | `DMA1_Stream0_Ch4` / Circular / 128 B / Medium | `DMA1_Stream7_Ch4` / Normal / 128 B 队列 + 64 B 块 / Low |
 | `BSP_UART_ESP` (ESP32-B) | `USART2` (`PD5` TX / `PD6` RX, AF7) | 115200 | `DMA1_Stream5_Ch4` / Circular / 512 B / **High** | `DMA1_Stream6_Ch4` / Normal / 512 B 队列 + 256 B 块 / Low |
 
 **总线层可靠性机制（[bsp_uart_bus.c](BSP/bsp_uart_bus.c)）**：
@@ -157,7 +157,7 @@ flowchart LR
 | 抢占优先级 | 中断源 | 设计考量 |
 | :---: | :--- | :--- |
 | **3** | `USART2`、`DMA1_Stream5/6`（ESP32-B 无线通信） | 高频遥测与急停远程下行指令最高通信响应，防长文本突发丢字节 |
-| **4** | `USART1/3/6`、`DMA1_Stream1/3`、`DMA2_Stream1/2/6/7`（三路电机） | 三台电机同级公平调度，互不抢占 |
+| **4** | `USART1/3`、`UART5`、`DMA1_Stream0/1/3/7`、`DMA2_Stream2/7`（三路电机） | 三台电机同级公平调度，互不抢占 |
 | **5** | `TIM6_DAC_IRQn`（1 ms 周期定时） | 限位 2 ms 滤波与按键 12 ms 消抖；不抢占串口/DMA 中断 |
 | **15** | `SysTick_IRQn`（1 ms HAL 时基） | 最低优先级，确保 `HAL_GetTick()` 正常递增 |
 
