@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    app_main.c
-  * @brief   应用顶层装配、模块依赖注入与 6 路周期任务注册（无 OLED 精简版）
+  * @brief   应用顶层装配、模块依赖注入与 5 路周期任务注册（纯上位机无按键无屏版）
   ******************************************************************************
   */
 
@@ -13,21 +13,11 @@
 #include "emm42_ctrl.h"
 #include "emm42_motor.h"
 #include "esp_link.h"
-#include "local_keys.h"
 #include "motion_manager.h"
 #include "scheduler.h"
 #include "telemetry.h"
 
-/* ======================== TIM6 按键 ISR 即时回调 ======================== */
-
-static void OnHardwareKeyPressed(uint8_t key_num_1based)
-{
-    (void)key_num_1based;
-    BspLed_Toggle();
-    Telemetry_RequestUrgent();
-}
-
-/* ======================== 6 个分层调度任务体 ======================== */
+/* ======================== 5 个分层调度任务体 ======================== */
 
 /* 任务 1 (0ms 实时轮询)：排空三路电机应答帧 + ESP32 下行文本指令 */
 static void Task_CommRxPoll(uint32_t now)
@@ -42,7 +32,7 @@ static void Task_MotionSafety(uint32_t now)
     Motion_SafetyTick(now);
 }
 
-/* 任务 3 (10ms 运动控制)：本地/远程八向与360°摇杆、Z轴100Hz角度环、GOTO与图形插补 */
+/* 任务 3 (10ms 运动控制)：远程八向与360°摇杆、Z轴100Hz角度环、GOTO与图形插补 */
 static void Task_MotionControl(uint32_t now)
 {
     Motion_ControlTick(now);
@@ -54,16 +44,10 @@ static void Task_KeepAlive(uint32_t now)
     Motion_KeepAliveTick(now);
 }
 
-/* 任务 5 (25ms 节流遥测)：ESP32 实时坐标/速度/按键异步非阻塞上报 */
+/* 任务 5 (25ms 节流遥测)：ESP32 实时坐标/速度/状态异步非阻塞上报 */
 static void Task_Telemetry(uint32_t now)
 {
     Telemetry_Tick(now);
-}
-
-/* 任务 6 (10ms 本地按键)：KEY1 急停/锁轴切换、KEY3 回零启停、KEY4 中止定位/演示 */
-static void Task_LocalKeys(uint32_t now)
-{
-    LocalKeys_Tick(now);
 }
 
 /* ======================== 顶层初始化与主循环 ======================== */
@@ -76,10 +60,8 @@ void App_Init(void)
     Emm42Motor_InitAll();
     BspLed_BootSelfTest();
 
-    /* 2. 按键、限位初值与 ISR 通知钩子 */
+    /* 2. X/Y 常闭限位初值采集 */
     BspInput_Init();
-    BspInput_SetKeyNotifyCallback(OnHardwareKeyPressed);
-    LocalKeys_Init();
 
     /* 3. 初始化 ESP32 文本通信协议与遥测模块 */
     EspLink_Init();
@@ -103,16 +85,15 @@ void App_Init(void)
     Motion_StartBootHoming(HAL_GetTick());
     EspLink_SendEvent("BOOT", "APP_READY,VER=" APP_FW_VERSION_STR);
 
-    /* 7. 初始化调度器并按分层频率注册 6 项协作式任务 */
+    /* 7. 初始化调度器并按分层频率注册 5 项协作式任务 */
     Scheduler_Init();
-    (void)Scheduler_Register("rx_poll",    Task_CommRxPoll,    0U);
-    (void)Scheduler_Register("safety",     Task_MotionSafety,  1U);
-    (void)Scheduler_Register("motion",     Task_MotionControl, 10U);
-    (void)Scheduler_Register("keepalive",  Task_KeepAlive,     500U);
-    (void)Scheduler_Register("telemetry",  Task_Telemetry,     25U);
-    (void)Scheduler_Register("local_keys", Task_LocalKeys,     10U);
+    (void)Scheduler_Register("rx_poll",   Task_CommRxPoll,    0U);
+    (void)Scheduler_Register("safety",    Task_MotionSafety,  1U);
+    (void)Scheduler_Register("motion",    Task_MotionControl, 10U);
+    (void)Scheduler_Register("keepalive", Task_KeepAlive,     500U);
+    (void)Scheduler_Register("telemetry", Task_Telemetry,     25U);
 
-    /* 8. 启动 TIM6 1ms 按键消抖与限位滤波中断 */
+    /* 8. 启动 TIM6 1ms 限位滤波定时中断 */
     BspInput_StartTimer();
 }
 

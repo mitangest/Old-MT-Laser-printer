@@ -377,7 +377,7 @@ static void CoordHold_Update(uint32_t now)
         s_mgr.rem_hold_dir = COORD_HOLD_NONE;
     }
 
-    /* 未处于回零/GOTO/演示模式时均可响应本地方向长按或远程摇杆 */
+    /* 未处于回零/GOTO/演示模式时响应远程八向或 360° 向量长按 */
     if ((MotionHoming_IsBusy() != 0U) ||
         (MotionTraj_IsGotoActive() != 0U) ||
         (MotionTraj_IsDemoActive() != 0U))
@@ -385,34 +385,7 @@ static void CoordHold_Update(uint32_t now)
         return;
     }
 
-    uint8_t k_up    = BspInput_IsKeyPressed(BSP_KEY_2);
-    uint8_t k_down  = BspInput_IsKeyPressed(BSP_KEY_5);
-    uint8_t k_left  = BspInput_IsKeyPressed(BSP_KEY_4);
-    uint8_t k_right = BspInput_IsKeyPressed(BSP_KEY_6);
-    uint8_t k_count = (uint8_t)(k_up + k_down + k_left + k_right);
-
-    CoordHoldDir_t want     = COORD_HOLD_NONE;
-    uint8_t        bad_keys = 0U;
-
-    if (k_count > 0U)
-    {
-        if (((k_up != 0U) && (k_down != 0U)) || ((k_left != 0U) && (k_right != 0U)))
-        {
-            bad_keys = 1U;
-        }
-        else if ((k_up != 0U) && (k_left != 0U))     want = COORD_HOLD_UL;
-        else if ((k_up != 0U) && (k_right != 0U))    want = COORD_HOLD_UR;
-        else if ((k_down != 0U) && (k_left != 0U))   want = COORD_HOLD_DL;
-        else if ((k_down != 0U) && (k_right != 0U))  want = COORD_HOLD_DR;
-        else if (k_up != 0U)                         want = COORD_HOLD_UP;
-        else if (k_down != 0U)                       want = COORD_HOLD_DOWN;
-        else if (k_left != 0U)                       want = COORD_HOLD_LEFT;
-        else if (k_right != 0U)                      want = COORD_HOLD_RIGHT;
-    }
-    else if (s_mgr.rem_hold_dir != COORD_HOLD_NONE)
-    {
-        want = s_mgr.rem_hold_dir;
-    }
+    CoordHoldDir_t want = s_mgr.rem_hold_dir;
 
     float want_ux = 0.0f;
     float want_uy = 0.0f;
@@ -430,16 +403,12 @@ static void CoordHold_Update(uint32_t now)
         if (want == COORD_HOLD_NONE)
         {
             /* 若极短点按 (<10ms) 尚未发步，补 1 个微步便于 0.1mm 级微调 */
-            if ((s_mgr.hold_sent_any_step == 0U) && (bad_keys == 0U))
+            if (s_mgr.hold_sent_any_step == 0U)
             {
                 (void)CoordHold_StepOnce(COORD_HOLD_DT_MS);
             }
 
             ResetHoldMotionState(0U);
-            if (bad_keys != 0U)
-            {
-                s_mgr.coord_wait_release = 1U;
-            }
             HookNotifyUrgent();
             return;
         }
@@ -491,16 +460,15 @@ static void CoordHold_Update(uint32_t now)
         return;
     }
 
-    /* 当前静止：处理按键/摇杆起步 */
-    if ((want == COORD_HOLD_NONE) && (bad_keys == 0U))
+    /* 当前静止：处理远程长按/摇杆起步 */
+    if (want == COORD_HOLD_NONE)
     {
         s_mgr.coord_wait_release = 0U;
         return;
     }
 
-    if ((s_mgr.coord_wait_release != 0U) || (bad_keys != 0U))
+    if (s_mgr.coord_wait_release != 0U)
     {
-        s_mgr.coord_wait_release = 1U;
         return;
     }
 

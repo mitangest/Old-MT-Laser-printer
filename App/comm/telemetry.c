@@ -7,7 +7,6 @@
 
 #include "telemetry.h"
 #include "app_config.h"
-#include "bsp_input.h"
 #include "bsp_uart_bus.h"
 #include "corexy_kinematics.h"
 #include "esp_link.h"
@@ -140,7 +139,7 @@ static uint8_t SendTelemetrySnapshot(const MotionSnapshot_t *snap, uint32_t now)
 
     int blen = snprintf(
         s_body_buf, sizeof(s_body_buf),
-        "TEL,X=%s,Y=%s,VX=%s,VY=%s,SPD=%s,RPM=%u,EN=%u,ORG=%u,XH=%u,YH=%u,LX=%u,LY=%u,STATE=%s,SHAPE=%u,KEY=%02X,LASTK=%u,KSEQ=%lu,ZT=%s,ZS=%s",
+        "TEL,X=%s,Y=%s,VX=%s,VY=%s,SPD=%s,RPM=%u,EN=%u,ORG=%u,XH=%u,YH=%u,LX=%u,LY=%u,STATE=%s,SHAPE=%u,ZT=%s,ZS=%s",
         sx, sy, svx, svy, sspd,
         (unsigned)out_rpm,
         (unsigned)snap->locked,
@@ -151,9 +150,6 @@ static uint8_t SendTelemetrySnapshot(const MotionSnapshot_t *snap, uint32_t now)
         (unsigned)snap->limit_y_trig,
         (snap->state_code != NULL) ? snap->state_code : "IDLE",
         (unsigned)snap->demo_shape,
-        (unsigned)BspInput_GetKeyMask(),
-        (unsigned)BspInput_GetLastKeyNum(),
-        (unsigned long)BspInput_GetKeySeq(),
         szt,
         zs_str
     );

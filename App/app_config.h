@@ -102,10 +102,8 @@ extern "C" {
 #define CIRCLE_MAX_RPM              220U    /* 插补单步转速上限 */
 #define DEMO_SAFE_MARGIN_MM         3.0f    /* 图形包络与边界安全余量 */
 
-/* ======================== 5. 按键、限位、UI 与通信定时参数 ======================== */
+/* ======================== 5. 限位、版本与通信定时参数 ======================== */
 
-#define KEY_PRESSED_LEVEL           GPIO_PIN_RESET
-#define KEY_INTEGRATOR_MAX          12U     /* 按键 12 ms 饱和积分消抖 */
 #define LIMIT_TRIG_LEVEL            GPIO_PIN_SET /* 常闭 NC 上拉：高电平=撞限位或断线 */
 #define LIMIT_FILTER_MAX            2U      /* 限位 2 ms 极速硬件定时滤波 */
 

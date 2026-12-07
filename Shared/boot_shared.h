@@ -45,7 +45,7 @@ typedef enum
 {
     BOOT_REASON_NONE        = 0U,
     BOOT_REASON_APP_CMD     = 1U, /* App 收到 OTA_ENTER 指令主动软复位 */
-    BOOT_REASON_KEY_HOLD    = 2U, /* 上电按住 KEY1 强制救援进入 */
+    BOOT_REASON_RESERVED    = 2U, /* 预留编号（无实体按键） */
     BOOT_REASON_APP_INVALID = 3U, /* App 向量表非法或 Meta/CRC32 校验失败 */
     BOOT_REASON_HOST_SYNC   = 4U  /* 上电握手窗口内收到 ESP32 HELLO 截停 */
 } BootReason_t;

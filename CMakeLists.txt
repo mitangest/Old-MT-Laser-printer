@@ -61,8 +61,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/comm/esp_link.c
     App/comm/telemetry.c
 
-    # 本地精简按键、调度器与应用装配层 (App)
-    App/local_keys.c
+    # 调度器与应用装配层 (App)
     App/scheduler.c
     App/app_main.c
 )

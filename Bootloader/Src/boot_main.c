@@ -5,9 +5,8 @@
   *
   * 进入 Bootloader 条件：
   *   1. App 收到 OTA_ENTER 写入 RAM Mailbox (0x2001FFC0) 后软复位
-  *   2. 上电按住物理救援按键 KEY1 (PA6) >= 20 ms
-  *   3. App 向量表非法或 Sector 3 元数据/全镜像 CRC32 校验不通过
-  *   4. 上电 250 ms 静默握手窗口内收到 ESP32 下发的二进制 OTA_CMD_HELLO 帧
+  *   2. App 向量表非法或 Sector 3 元数据/全镜像 CRC32 校验不通过
+  *   3. 上电 250 ms 静默握手窗口内收到 ESP32 下发的二进制 OTA_CMD_HELLO 帧
   * 否则自动清理外设时钟并无缝跳转至 App (0x08010000)。
   ******************************************************************************
   */
@@ -21,11 +20,9 @@
 #define BOOT_HANDSHAKE_WINDOW_MS    250UL
 #define BOOT_READY_BEACON_MS        1000UL
 
-/* Bootloader 自身仅使用 LED_G (PA15) 与救援按键 KEY1 (PA6) */
+/* Bootloader 自身仅使用状态灯 LED_G (PA15) */
 #define BOOT_LED_PORT               GPIOA
 #define BOOT_LED_PIN                GPIO_PIN_15
-#define BOOT_KEY1_PORT              GPIOA
-#define BOOT_KEY1_PIN               GPIO_PIN_6
 
 static void BootClock_Config(void)
 {
@@ -69,21 +66,6 @@ static void BootGpio_Init(void)
     gpio.Speed = GPIO_SPEED_FREQ_LOW;
     HAL_GPIO_Init(BOOT_LED_PORT, &gpio);
     HAL_GPIO_WritePin(BOOT_LED_PORT, BOOT_LED_PIN, GPIO_PIN_RESET);
-
-    gpio.Pin  = BOOT_KEY1_PIN;
-    gpio.Mode = GPIO_MODE_INPUT;
-    gpio.Pull = GPIO_PULLUP;
-    HAL_GPIO_Init(BOOT_KEY1_PORT, &gpio);
-}
-
-static uint8_t IsRescueKeyHeld(void)
-{
-    if (HAL_GPIO_ReadPin(BOOT_KEY1_PORT, BOOT_KEY1_PIN) != GPIO_PIN_RESET)
-    {
-        return 0U;
-    }
-    HAL_Delay(20U);
-    return (HAL_GPIO_ReadPin(BOOT_KEY1_PORT, BOOT_KEY1_PIN) == GPIO_PIN_RESET) ? 1U : 0U;
 }
 
 static void Boot_JumpToApp(void)
@@ -98,7 +80,6 @@ static void Boot_JumpToApp(void)
     /* 1. 关闭并反初始化 Bootloader 使用的全部外设与 SysTick */
     BootUart_DeInit();
     HAL_GPIO_DeInit(BOOT_LED_PORT, BOOT_LED_PIN);
-    HAL_GPIO_DeInit(BOOT_KEY1_PORT, BOOT_KEY1_PIN);
 
     SysTick->CTRL = 0UL;
     SysTick->LOAD = 0UL;
@@ -155,11 +136,6 @@ int main(void)
         stay_in_boot = 1U;
         reason       = (BootReason_t)mb_reason;
         init_baud    = mb_baud;
-    }
-    else if (IsRescueKeyHeld() != 0U)
-    {
-        stay_in_boot = 1U;
-        reason       = BOOT_REASON_KEY_HOLD;
     }
     else if (app_valid == 0U)
     {

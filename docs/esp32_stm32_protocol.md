@@ -28,7 +28,7 @@
 
 > **给 ESP32 端实现者的关键提示**：
 > - ESP32 串口接收器应当同时能识别两种模式，或在触发 `OTA_ENTER` 后将 UART 解析状态机切换至**二进制 OTA 模式**；
-> - 若上电即收到 `0xAA 0x55 0x01 0x80 ...`（`OTA_EVT_READY`），说明 STM32 当前因 App 损坏、上次升级断电或救援键按下而停留在 Bootloader，ESP32 应立即暴露“救援重刷”状态，而不要把二进制帧误判为文本乱码。
+> - 若上电即收到 `0xAA 0x55 0x01 0x80 ...`（`OTA_EVT_READY`），说明 STM32 当前因 App 损坏或上次升级断电而停留在 Bootloader，ESP32 应立即暴露“救援重刷”状态，而不要把二进制帧误判为文本乱码。
 
 ---
 
@@ -140,10 +140,10 @@ $NAK,<seq>,<cmd>,<err_code>,<reason>*CS\r\n
 | `5` | `ESP_ERR_REJECTED` | 安全联锁拒绝（例如 X 限位已触发时要求继续向左移动） |
 
 #### (3) 周期状态遥测 `$TEL`
-上报节流周期：空闲 `80 ms`、运动中 `55 ms`、状态突变/按键事件最小 `25 ms`。
+上报节流周期：空闲 `80 ms`、运动中 `55 ms`、状态突变紧急事件最小 `25 ms`。
 
 ```text
-$TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,LX=0,LY=0,STATE=IDLE,SHAPE=0,KEY=00,LASTK=0,KSEQ=0,ZT=0.0,ZS=IDLE*2C\r\n
+$TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,LX=0,LY=0,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*27\r\n
 ```
 
 | 字段 | 类型 | 说明 |
@@ -156,8 +156,6 @@ $TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,LX=0,LY=0,S
 | `LX`, `LY` | `0` / `1` | X / Y 常闭限位触发态（`1`=已撞开或断线，`0`=正常） |
 | `STATE` | string | 枚举：`IDLE`, `HOME_BOOT`, `HOME_X`, `HOME_Y`, `HOME_XY`, `GOTO`, `DEMO_CENTER`, `DEMO_RUN`, `DEMO_STOP`, `JOG`, `JOG_U`, `JOG_D`, `JOG_L`, `JOG_R`, `JOG_UL`, `JOG_UR`, `JOG_DL`, `JOG_DR` |
 | `SHAPE` | `0..6` | 当前选中/运行图形编号 |
-| `KEY` | 2 位 Hex | 6 路实体按键实时位掩码（bit0=KEY1 .. bit5=KEY6） |
-| `LASTK`, `KSEQ` | uint8 / uint32 | 最近按下的实体键号 (`1..6`) / 累计按键事件计数 |
 | `ZT`, `ZS` | float / string | Z 轴当前圈数（1 位小数）/ Z 轴状态（`IDLE`, `UP`, `DN`） |
 
 #### (4) 异步告警/状态事件 `$EVT`
@@ -273,7 +271,7 @@ typedef enum {
 typedef enum {
     BOOT_REASON_NONE        = 0,
     BOOT_REASON_APP_CMD     = 1, // App 收到 OTA_ENTER 进入
-    BOOT_REASON_KEY_HOLD    = 2, // 上电按住 KEY1 进入
+    BOOT_REASON_RESERVED    = 2, // 预留编号（无实体按键）
     BOOT_REASON_APP_INVALID = 3, // App 无效或上次 OTA 中断
     BOOT_REASON_HOST_SYNC   = 4, // 250ms 窗口内被 HELLO 截停
 } boot_reason_t;
@@ -403,8 +401,8 @@ sequenceDiagram
    - STM32 下次上电检测 Sector 3 为 `IN_PROGRESS`，自动停留 Bootloader 并每秒发送 `OTA_EVT_READY`（`enter_reason = 3`, `app_valid = 0`）。
    - ESP32 在日常文本解析器中一旦于行首或数据流中连续检测到 `0xAA 0x55 0x01 0x80`，即可识别 STM32 处于 Bootloader 救援态，上报上位机重新推送 `.bin`。
 2. **新固件跑飞如何强制救砖**：
-   - **方法 A（物理按键）**：按住主板 **`KEY1` (`PA6`)** 上电/复位超过 `20 ms`，Bootloader 强制停留升级模式（`LED_G` 以 5 Hz 闪烁）。
-   - **方法 B（串口复位窗口截停）**：若 ESP32 控制了 STM32 `NRST`，拉低复位释放后立即以 `115200` 连续每 `30 ms` 发送 `OTA_CMD_HELLO`，可在上电 `250 ms` 静默握手窗口内截停 Bootloader。
+   - **方法 A（串口复位窗口截停，推荐）**：重新上电或由 ESP32 拉低 STM32 `NRST` 释放后，立即以 `115200` 连续每 `30 ms` 发送 `OTA_CMD_HELLO`，即可在上电 `250 ms` 静默握手窗口内截停 Bootloader（进入后 `LED_G` 以 5 Hz 闪烁）并重刷固件。
+   - **方法 B（SWD 烧录）**：使用 ST-Link 直接烧录 `*_full.hex` 恢复出厂镜像。
 
 ---
 
