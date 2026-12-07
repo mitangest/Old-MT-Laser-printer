@@ -51,15 +51,7 @@ typedef struct
     uint32_t         rx_frames;
 } MotorState_t;
 
-/* ======================== OLED 菜单与图形类型 ======================== */
-
-typedef enum
-{
-    UI_MENU_COORD = 0,  /* 菜单 1（默认页）：实时 X/Y 坐标 + 长按连续移动 */
-    UI_MENU_HOME  = 1,  /* 菜单 2：X / Y / XY 限位精校 */
-    UI_MENU_DEMO  = 2,  /* 菜单 3：多图形轨迹演示 */
-    UI_MENU_COUNT = 3
-} UiMenu_t;
+/* ======================== 演示图形类型 ======================== */
 
 typedef enum
 {
@@ -196,11 +188,9 @@ typedef struct
     const char     *state_code;
 } MotionSnapshot_t;
 
-/* 运动层向 UI / 遥测发布的解耦事件回调 */
-typedef void (*MotionToastCb_t)(const char *msg);
-typedef void (*MotionMenuReqCb_t)(UiMenu_t menu, uint8_t sub_idx, uint8_t wait_release);
+/* 运动层向通信/遥测发布的解耦事件回调 */
+typedef void (*MotionEventCb_t)(const char *event_code, const char *detail);
 typedef void (*MotionUrgentTelemCb_t)(void);
-typedef void (*MotionUiDirtyCb_t)(uint8_t pos_only);
 
 #ifdef __cplusplus
 }

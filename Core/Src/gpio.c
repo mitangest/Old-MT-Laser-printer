@@ -79,7 +79,7 @@ void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_PULLUP;
   HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
-  /* OLED 已切换为硬件 I2C1 (PB8=SCL, PB9=SDA, AF4_I2C1)，由 BSP/bsp_oled_ssd1306.c 初始化；PB12/PB13 已释放 */
+  /* PB8/PB9/PB12/PB13 均已释放为备用 IO（已移除 0.96 寸 OLED 显示屏） */
 
   /*Configure GPIO pin : LED_G_Pin */
   GPIO_InitStruct.Pin = LED_G_Pin;

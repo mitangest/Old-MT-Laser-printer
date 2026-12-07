@@ -19,9 +19,8 @@ typedef struct
 {
     void (*enable_all)(uint8_t enable);
     void (*estop_all)(void);
-    void (*set_toast)(const char *msg);
-    void (*request_menu)(UiMenu_t menu, uint8_t sub_idx, uint8_t wait_release);
-    void (*mark_ui_dirty)(uint8_t immediate_flush);
+    void (*set_wait_release)(void);
+    void (*notify_event)(const char *event_code, const char *detail);
     void (*notify_urgent)(void);
 } HomingHooks_t;
 

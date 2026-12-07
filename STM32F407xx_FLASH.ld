@@ -52,12 +52,13 @@
 /* Entry Point */
 ENTRY(Reset_Handler)
 
-/* Specify the memory areas */
+/* Specify the memory areas (App 槽: Sector 4..11 960KB; RAM 顶端预留 64B 跨复位信箱 0x2001FFC0) */
 MEMORY
 {
-RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
+RAM (xrw)         : ORIGIN = 0x20000000, LENGTH = 131008
+BOOT_MB (xrw)     : ORIGIN = 0x2001FFC0, LENGTH = 64
 CCMRAM (xrw)      : ORIGIN = 0x10000000, LENGTH = 64K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 1024K
+FLASH (rx)        : ORIGIN = 0x08010000, LENGTH = 960K
 }
 
 /* Highest address of the user mode stack */

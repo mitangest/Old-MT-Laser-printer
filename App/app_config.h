@@ -112,24 +112,22 @@ extern "C" {
 #define BOOT_DISABLE_GUARD_MS       500U
 #define CFG_RETRY_INTERVAL_MS       1000U
 #define ESTOP_REANCHOR_DELAY_MS     45U
-#define COORD_UI_REFRESH_MS         60U
-#define UI_TOAST_DURATION_MS        1300U
 
-#define ESP_RX_RING_SIZE            256U
-#define ESP_LINE_MAX_LEN            160U
+/* 固件版本与 ESP32 文本通信协议版本 */
+#define APP_FW_VER_MAJOR            2U
+#define APP_FW_VER_MINOR            0U
+#define APP_FW_VER_PATCH            0U
+#define APP_FW_VERSION_U32          (((uint32_t)APP_FW_VER_MAJOR << 16) | \
+                                     ((uint32_t)APP_FW_VER_MINOR << 8)  | \
+                                     ((uint32_t)APP_FW_VER_PATCH))
+#define APP_FW_VERSION_STR          "2.0.0"
+#define ESP_TEXT_PROTO_VER          2U
+
+#define ESP_LINE_MAX_LEN            192U
 #define ESP_TELEM_INTERVAL_MS       80U
 #define ESP_TELEM_MOTION_MS         55U
 #define ESP_TELEM_URGENT_MIN_MS     25U
 #define REM_HOLD_WATCHDOG_MS        450U
-
-/* OLED 硬件 I2C1 参数配置 (PB8=SCL, PB9=SDA, AF4, Fast Mode 400kHz) */
-#define OLED_I2C_INSTANCE           I2C1
-#define OLED_I2C_GPIO_PORT          GPIOB
-#define OLED_I2C_SCL_PIN            GPIO_PIN_8
-#define OLED_I2C_SDA_PIN            GPIO_PIN_9
-#define OLED_I2C_GPIO_AF            GPIO_AF4_I2C1
-#define OLED_I2C_CLOCK_HZ           400000UL
-#define OLED_I2C_TIMEOUT_MS         4U
 
 /* ======================== 6. 调度器与数学常量 ======================== */
 

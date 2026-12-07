@@ -19,9 +19,7 @@ typedef struct
 {
     void (*ensure_enabled_anchored)(void);
     void (*estop_all)(void);
-    void (*set_toast)(const char *msg);
-    void (*mark_ui_dirty)(uint8_t immediate_flush);
-    void (*notify_coord_changed)(void);
+    void (*notify_event)(const char *event_code, const char *detail);
     void (*notify_urgent)(void);
     void (*update_rt_rpm)(uint16_t rpm);
 } TrajHooks_t;

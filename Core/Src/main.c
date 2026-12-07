@@ -26,6 +26,7 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 #include "app_main.h"
+#include "boot_shared.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -68,7 +69,11 @@ int main(void)
 {
 
   /* USER CODE BEGIN 1 */
-
+  /* App 固件位于 0x08010000，显式重定位中断向量表并确保全局中断开启（兼容 Bootloader 跳转与 SWD 直调） */
+  SCB->VTOR = APP_FLASH_BASE;
+  __DSB();
+  __ISB();
+  __enable_irq();
   /* USER CODE END 1 */
 
   /* MCU Configuration--------------------------------------------------------*/

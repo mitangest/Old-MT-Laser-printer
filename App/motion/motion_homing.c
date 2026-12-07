@@ -40,19 +40,14 @@ static void HookEstopAll(void)
     if (s_hooks.estop_all != NULL) s_hooks.estop_all();
 }
 
-static void HookSetToast(const char *msg)
+static void HookSetWaitRelease(void)
 {
-    if (s_hooks.set_toast != NULL) s_hooks.set_toast(msg);
+    if (s_hooks.set_wait_release != NULL) s_hooks.set_wait_release();
 }
 
-static void HookRequestMenu(UiMenu_t menu, uint8_t sub_idx, uint8_t wait_release)
+static void HookNotifyEvent(const char *code, const char *detail)
 {
-    if (s_hooks.request_menu != NULL) s_hooks.request_menu(menu, sub_idx, wait_release);
-}
-
-static void HookMarkUiDirty(uint8_t immediate)
-{
-    if (s_hooks.mark_ui_dirty != NULL) s_hooks.mark_ui_dirty(immediate);
+    if (s_hooks.notify_event != NULL) s_hooks.notify_event(code, detail);
 }
 
 static void HookNotifyUrgent(void)
@@ -78,8 +73,8 @@ static void FinishXYZeroOrigin(void)
     s_home.is_boot_homing = 0U;
     s_home.state          = HOMING_IDLE;
 
-    HookRequestMenu(UI_MENU_COORD, 0U, 1U);
-    HookSetToast((was_boot != 0U) ? "自动校准完!已置0" : "校准完成!已置00");
+    HookSetWaitRelease();
+    HookNotifyEvent("HOME_OK", (was_boot != 0U) ? "BOOT_XY" : "XY");
     HookNotifyUrgent();
 }
 
@@ -103,9 +98,7 @@ void MotionHoming_StartBootAuto(uint32_t now)
     s_home.boot_force_start_ms = now + 1400U;
     s_home.boot_last_probe_ms  = now;
     s_home.boot_online_mask    = 0U;
-
-    HookRequestMenu(UI_MENU_HOME, 2U, 0U);
-    HookMarkUiDirty(0U);
+    HookNotifyUrgent();
 }
 
 void MotionHoming_StartMode(uint8_t mode_idx, uint32_t now)
@@ -117,7 +110,6 @@ void MotionHoming_StartMode(uint8_t mode_idx, uint32_t now)
 
     s_home.is_boot_homing = 0U;
     s_home.backoff_tries  = 0U;
-    HookRequestMenu(UI_MENU_HOME, mode_idx, 0U);
 
     const MotorState_t *m1 = Emm42Motor_GetState(MOTOR_1);
     const MotorState_t *m2 = Emm42Motor_GetState(MOTOR_2);
@@ -136,12 +128,10 @@ void MotionHoming_StartMode(uint8_t mode_idx, uint32_t now)
         {
             s_home.state   = HOMING_X_BACKOFF_START;
             s_home.wait_ms = now + 20U;
-            HookMarkUiDirty(0U);
         }
         else
         {
             s_home.state = HOMING_X_FAST;
-            HookMarkUiDirty(0U);
             (void)Emm42Motor_SetVelocity(MOTOR_1, 0U, HOMING_RPM, HOMING_ACC);
             (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_RPM, HOMING_ACC);
             Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
@@ -155,12 +145,10 @@ void MotionHoming_StartMode(uint8_t mode_idx, uint32_t now)
         {
             s_home.state   = HOMING_Y_BACKOFF_START;
             s_home.wait_ms = now + 20U;
-            HookMarkUiDirty(0U);
         }
         else
         {
             s_home.state = HOMING_Y_FAST;
-            HookMarkUiDirty(0U);
             (void)Emm42Motor_SetVelocity(MOTOR_1, 1U, HOMING_RPM, HOMING_ACC);
             (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_RPM, HOMING_ACC);
             Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
@@ -227,12 +215,12 @@ void MotionHoming_Update(uint32_t now)
             {
                 s_home.state   = HOMING_X_BACKOFF_START;
                 s_home.wait_ms = HAL_GetTick() + 20U;
-                HookMarkUiDirty(0U);
+                HookNotifyUrgent();
             }
             else
             {
                 s_home.state = HOMING_X_FAST;
-                HookMarkUiDirty(0U);
+                HookNotifyUrgent();
                 (void)Emm42Motor_SetVelocity(MOTOR_1, 0U, HOMING_RPM, HOMING_ACC);
                 (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_RPM, HOMING_ACC);
                 Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
@@ -248,7 +236,7 @@ void MotionHoming_Update(uint32_t now)
             s_home.backoff_tries = 0U;
             s_home.state         = HOMING_X_BACKOFF_START;
             s_home.wait_ms       = now + HOMING_FAST_SETTLE_MS;
-            HookMarkUiDirty(0U);
+            HookNotifyUrgent();
         }
         else if ((s_home.is_boot_homing != 0U) && (s_home.boot_online_mask != 3U))
         {
@@ -286,7 +274,6 @@ void MotionHoming_Update(uint32_t now)
             s_home.backoff_tries++;
             s_home.state   = HOMING_X_BACKOFF_WAIT;
             s_home.wait_ms = now + HOMING_BACKOFF_WAIT_MS;
-            HookMarkUiDirty(0U);
             (void)CoreXYKin_DualMoveAngleDeg(1U, backoff_deg, 1U, backoff_deg,
                                              HOMING_BACKOFF_RPM, HOMING_ACC);
         }
@@ -298,7 +285,6 @@ void MotionHoming_Update(uint32_t now)
             if (lim_x == 0U)
             {
                 s_home.state = HOMING_X_SLOW;
-                HookMarkUiDirty(0U);
                 (void)Emm42Motor_SetVelocity(MOTOR_1, 0U, HOMING_SLOW_RPM, 0U);
                 (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_SLOW_RPM, 0U);
                 Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
@@ -315,7 +301,8 @@ void MotionHoming_Update(uint32_t now)
                 CoreXYKin_ScheduleReanchorAfterEstop(now);
                 s_home.is_boot_homing = 0U;
                 s_home.state          = HOMING_IDLE;
-                HookSetToast("X未释放!查开关");
+                HookNotifyEvent("HOME_FAIL", "X_STUCK");
+                HookNotifyUrgent();
             }
         }
         break;
@@ -335,7 +322,7 @@ void MotionHoming_Update(uint32_t now)
                 s_home.state   = HOMING_SETTLE_X_DONE;
                 s_home.wait_ms = now + HOMING_ZERO_SETTLE_MS;
             }
-            HookMarkUiDirty(0U);
+            HookNotifyUrgent();
         }
         break;
 
@@ -347,17 +334,16 @@ void MotionHoming_Update(uint32_t now)
             {
                 s_home.state   = HOMING_Y_BACKOFF_START;
                 s_home.wait_ms = now + 20U;
-                HookMarkUiDirty(0U);
             }
             else
             {
                 s_home.state = HOMING_Y_FAST;
-                HookMarkUiDirty(0U);
                 (void)Emm42Motor_SetVelocity(MOTOR_1, 1U, HOMING_RPM, HOMING_ACC);
                 (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_RPM, HOMING_ACC);
                 Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
                 Emm42Motor_SetRunningFlag(MOTOR_2, 1U);
             }
+            HookNotifyUrgent();
         }
         break;
 
@@ -368,7 +354,7 @@ void MotionHoming_Update(uint32_t now)
             s_home.backoff_tries = 0U;
             s_home.state         = HOMING_Y_BACKOFF_START;
             s_home.wait_ms       = now + HOMING_FAST_SETTLE_MS;
-            HookMarkUiDirty(0U);
+            HookNotifyUrgent();
         }
         break;
 
@@ -379,7 +365,6 @@ void MotionHoming_Update(uint32_t now)
             s_home.backoff_tries++;
             s_home.state   = HOMING_Y_BACKOFF_WAIT;
             s_home.wait_ms = now + HOMING_BACKOFF_WAIT_MS;
-            HookMarkUiDirty(0U);
             (void)CoreXYKin_DualMoveAngleDeg(0U, backoff_deg, 1U, backoff_deg,
                                              HOMING_BACKOFF_RPM, HOMING_ACC);
         }
@@ -391,7 +376,6 @@ void MotionHoming_Update(uint32_t now)
             if (lim_y == 0U)
             {
                 s_home.state = HOMING_Y_SLOW;
-                HookMarkUiDirty(0U);
                 (void)Emm42Motor_SetVelocity(MOTOR_1, 1U, HOMING_SLOW_RPM, 0U);
                 (void)Emm42Motor_SetVelocity(MOTOR_2, 0U, HOMING_SLOW_RPM, 0U);
                 Emm42Motor_SetRunningFlag(MOTOR_1, 1U);
@@ -408,7 +392,8 @@ void MotionHoming_Update(uint32_t now)
                 CoreXYKin_ScheduleReanchorAfterEstop(now);
                 s_home.is_boot_homing = 0U;
                 s_home.state          = HOMING_IDLE;
-                HookSetToast("Y未释放!查开关");
+                HookNotifyEvent("HOME_FAIL", "Y_STUCK");
+                HookNotifyUrgent();
             }
         }
         break;
@@ -420,7 +405,7 @@ void MotionHoming_Update(uint32_t now)
             kin->y_homed_ok = 1U;
             s_home.state    = (s_home.is_xy_seq != 0U) ? HOMING_SETTLE_XY_DONE : HOMING_SETTLE_Y_DONE;
             s_home.wait_ms  = now + HOMING_ZERO_SETTLE_MS;
-            HookMarkUiDirty(0U);
+            HookNotifyUrgent();
         }
         break;
 
@@ -443,8 +428,8 @@ void MotionHoming_Update(uint32_t now)
             }
             s_home.is_boot_homing = 0U;
             s_home.state          = HOMING_IDLE;
-            HookRequestMenu(UI_MENU_COORD, 0U, 1U);
-            HookSetToast("X校准完!X已置0");
+            HookSetWaitRelease();
+            HookNotifyEvent("HOME_OK", "X");
             HookNotifyUrgent();
         }
         break;
@@ -461,8 +446,8 @@ void MotionHoming_Update(uint32_t now)
             }
             s_home.is_boot_homing = 0U;
             s_home.state          = HOMING_IDLE;
-            HookRequestMenu(UI_MENU_COORD, 0U, 1U);
-            HookSetToast("Y校准完!Y已置0");
+            HookSetWaitRelease();
+            HookNotifyEvent("HOME_OK", "Y");
             HookNotifyUrgent();
         }
         break;

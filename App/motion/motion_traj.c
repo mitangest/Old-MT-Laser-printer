@@ -99,13 +99,13 @@ static const Vec2f_t s_verts_star[5] = {
 };
 
 static const char *const s_demo_item_names[DEMO_SHAPE_COUNT] = {
-    "1.圆形  (2圈内)",
-    "2.三角形(2圈内)",
-    "3.梯形  (2圈内)",
-    "4.正方形(2圈内)",
-    "5.菱形  (2圈内)",
-    "6.八字形(2圈内)",
-    "7.五角星(2圈内)"
+    "CIRCLE",
+    "TRIANGLE",
+    "TRAPEZOID",
+    "SQUARE",
+    "DIAMOND",
+    "FIGURE8",
+    "STAR"
 };
 
 static GotoCtrl_t  s_goto;
@@ -122,19 +122,9 @@ static void HookEstopAll(void)
     if (s_hooks.estop_all != NULL) s_hooks.estop_all();
 }
 
-static void HookSetToast(const char *msg)
+static void HookNotifyEvent(const char *code, const char *detail)
 {
-    if (s_hooks.set_toast != NULL) s_hooks.set_toast(msg);
-}
-
-static void HookMarkUiDirty(uint8_t immediate)
-{
-    if (s_hooks.mark_ui_dirty != NULL) s_hooks.mark_ui_dirty(immediate);
-}
-
-static void HookNotifyCoord(void)
-{
-    if (s_hooks.notify_coord_changed != NULL) s_hooks.notify_coord_changed();
+    if (s_hooks.notify_event != NULL) s_hooks.notify_event(code, detail);
 }
 
 static void HookNotifyUrgent(void)
@@ -327,12 +317,12 @@ HAL_StatusTypeDef MotionTraj_GotoStart(float target_x_mm, float target_y_mm, uin
 
     if ((dx < -0.05f) && (BspInput_IsLimitXTriggered() != 0U))
     {
-        HookSetToast("左限位!禁继续左");
+        HookNotifyEvent("LIMIT_BLOCK", "X");
         return HAL_ERROR;
     }
     if ((dy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U))
     {
-        HookSetToast("前限位!禁继续上");
+        HookNotifyEvent("LIMIT_BLOCK", "Y");
         return HAL_ERROR;
     }
 
@@ -366,7 +356,6 @@ HAL_StatusTypeDef MotionTraj_GotoStart(float target_x_mm, float target_y_mm, uin
     s_goto.last_step_tick  = HAL_GetTick();
     s_goto.active          = 1U;
 
-    HookMarkUiDirty(0U);
     HookNotifyUrgent();
     return HAL_OK;
 }
@@ -377,7 +366,6 @@ void MotionTraj_GotoStop(void)
     {
         s_goto.active = 0U;
         HookSetRpm(0U);
-        HookMarkUiDirty(0U);
         HookNotifyUrgent();
     }
 }
@@ -408,7 +396,6 @@ void MotionTraj_GotoLatchAbort(uint32_t now)
         s_goto.last_step_dt_ms = 0U;
     }
     CoreXYKin_SyncCmdAbsPulsesToCurrent();
-    HookNotifyCoord();
 }
 
 void MotionTraj_GotoSafetyCheck(uint32_t now)
@@ -431,14 +418,10 @@ void MotionTraj_GotoSafetyCheck(uint32_t now)
         s_goto.active = 0U;
         HookSetRpm(0U);
         HookNotifyUrgent();
-        if ((s_goto.target_x_mm <= 0.2f) && (s_goto.target_y_mm <= 0.2f) &&
-            (kin->cur_x_mm < 1.8f) && (kin->cur_y_mm < 1.8f))
+        if (!((s_goto.target_x_mm <= 0.2f) && (s_goto.target_y_mm <= 0.2f) &&
+              (kin->cur_x_mm < 1.8f) && (kin->cur_y_mm < 1.8f)))
         {
-            HookMarkUiDirty(0U);
-        }
-        else
-        {
-            HookSetToast("碰限位!已急停");
+            HookNotifyEvent("LIMIT_HIT", (hit_x && hit_y) ? "XY" : (hit_x ? "X" : "Y"));
         }
     }
 }
@@ -481,10 +464,8 @@ void MotionTraj_GotoUpdate(uint32_t now)
         kin->cur_y_mm          = s_goto.target_y_mm;
         s_goto.last_step_dt_ms = 0U;
         (void)CoreXYKin_MoveToAbsCurrentMM(30U, 0U, 1U);
-        HookNotifyCoord();
         s_goto.active = 0U;
         HookSetRpm(0U);
-        HookMarkUiDirty(0U);
         HookNotifyUrgent();
         return;
     }
@@ -510,7 +491,6 @@ void MotionTraj_GotoUpdate(uint32_t now)
     HookSetRpm(seg_rpm);
 
     (void)CoreXYKin_MoveToAbsCurrentMM(seg_rpm, 0U, 0U);
-    HookNotifyCoord();
 }
 
 uint8_t MotionTraj_IsGotoActive(void)
@@ -533,12 +513,12 @@ uint8_t MotionTraj_DemoStart(DemoShape_t shape)
 
     if ((lim_x != 0U) && (kin->x_homed_ok == 0U))
     {
-        HookSetToast("X限位触发!先右退");
+        HookNotifyEvent("LIMIT_BLOCK", "X");
         return 0U;
     }
     if ((lim_y != 0U) && (kin->y_homed_ok == 0U))
     {
-        HookSetToast("Y限位触发!先下退");
+        HookNotifyEvent("LIMIT_BLOCK", "Y");
         return 0U;
     }
 
@@ -593,8 +573,8 @@ uint8_t MotionTraj_DemoStart(DemoShape_t shape)
             s_demo.last_step_dt_ms    = 0U;
             s_demo.ramp_elapsed_ms    = 0U;
             s_demo.state              = DEMO_TO_CENTER;
-            HookMarkUiDirty(0U);
-            s_demo.last_step_tick = HAL_GetTick();
+            s_demo.last_step_tick     = HAL_GetTick();
+            HookNotifyUrgent();
             return 1U;
         }
     }
@@ -615,8 +595,8 @@ uint8_t MotionTraj_DemoStart(DemoShape_t shape)
     s_demo.ramp_elapsed_ms = 0U;
     s_demo.state           = DEMO_RAMP_IN;
 
-    HookMarkUiDirty(0U);
     s_demo.last_step_tick = HAL_GetTick();
+    HookNotifyUrgent();
     return 1U;
 }
 
@@ -625,7 +605,7 @@ void MotionTraj_DemoStop(void)
     if ((s_demo.state == DEMO_TO_CENTER) || (s_demo.state == DEMO_CENTER_SETTLE))
     {
         s_demo.state = DEMO_IDLE;
-        HookMarkUiDirty(0U);
+        HookNotifyUrgent();
     }
     else if ((s_demo.state == DEMO_RAMP_IN) || (s_demo.state == DEMO_CRUISE))
     {
@@ -634,8 +614,8 @@ void MotionTraj_DemoStop(void)
         s_demo.stop_dy_turns   = s_demo.cur_dy_turns;
         s_demo.ramp_elapsed_ms = 0U;
         s_demo.state           = DEMO_RAMP_OUT;
-        HookMarkUiDirty(0U);
-        s_demo.last_step_tick = HAL_GetTick();
+        s_demo.last_step_tick  = HAL_GetTick();
+        HookNotifyUrgent();
     }
 }
 
@@ -670,7 +650,6 @@ void MotionTraj_DemoLatchAbort(uint32_t now)
         s_demo.prev_dy_turns   = stop_dy;
         s_demo.last_step_dt_ms = 0U;
         CoreXYKin_SyncCmdAbsPulsesToCurrent();
-        HookNotifyCoord();
     }
     else if (s_demo.state == DEMO_TO_CENTER)
     {
@@ -686,7 +665,6 @@ void MotionTraj_DemoLatchAbort(uint32_t now)
             s_demo.last_step_dt_ms = 0U;
         }
         CoreXYKin_SyncCmdAbsPulsesToCurrent();
-        HookNotifyCoord();
     }
 }
 
@@ -711,7 +689,8 @@ void MotionTraj_DemoSafetyCheck(uint32_t now)
             HookEstopAll();
             CoreXYKin_ScheduleReanchorAfterEstop(now);
             s_demo.state = DEMO_IDLE;
-            HookSetToast("碰限位!已急停");
+            HookNotifyEvent("LIMIT_HIT", (hit_x && hit_y) ? "XY" : (hit_x ? "X" : "Y"));
+            HookNotifyUrgent();
         }
     }
     else if ((lim_x != 0U) || (lim_y != 0U))
@@ -719,11 +698,11 @@ void MotionTraj_DemoSafetyCheck(uint32_t now)
         CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
         kin->cur_x_mm = s_demo.origin_x_mm + s_demo.cur_dx_turns * COREXY_BELT_MM_PER_REV;
         kin->cur_y_mm = s_demo.origin_y_mm - s_demo.cur_dy_turns * COREXY_BELT_MM_PER_REV;
-        HookNotifyCoord();
         HookEstopAll();
         CoreXYKin_ScheduleReanchorAfterEstop(now);
         s_demo.state = DEMO_IDLE;
-        HookSetToast("碰限位!已急停");
+        HookNotifyEvent("LIMIT_HIT", (lim_x && lim_y) ? "XY" : (lim_x ? "X" : "Y"));
+        HookNotifyUrgent();
     }
 }
 
@@ -759,7 +738,6 @@ void MotionTraj_DemoUpdate(uint32_t now)
             kin->cur_y_mm          = s_demo.center_target_y_mm;
             s_demo.last_step_dt_ms = 0U;
             (void)CoreXYKin_MoveToAbsCurrentMM(40U, 0U, 1U);
-            HookNotifyCoord();
             s_demo.ramp_elapsed_ms = 0U;
             s_demo.state           = DEMO_CENTER_SETTLE;
             return;
@@ -785,7 +763,6 @@ void MotionTraj_DemoUpdate(uint32_t now)
         if (seg_rpm > CIRCLE_MAX_RPM) seg_rpm = CIRCLE_MAX_RPM;
 
         (void)CoreXYKin_MoveToAbsCurrentMM(seg_rpm, 0U, 0U);
-        HookNotifyCoord();
         return;
     }
     else if (s_demo.state == DEMO_CENTER_SETTLE)
@@ -798,7 +775,8 @@ void MotionTraj_DemoUpdate(uint32_t now)
             if ((lim_x != 0U) || (lim_y != 0U))
             {
                 s_demo.state = DEMO_IDLE;
-                HookSetToast((lim_x != 0U) ? "X未释放!查开关" : "Y未释放!查开关");
+                HookNotifyEvent("HOME_FAIL", (lim_x != 0U) ? "X_STUCK" : "Y_STUCK");
+                HookNotifyUrgent();
                 return;
             }
             s_demo.origin_x_mm     = kin->cur_x_mm;
@@ -815,8 +793,8 @@ void MotionTraj_DemoUpdate(uint32_t now)
             s_demo.last_step_dt_ms = 0U;
             s_demo.ramp_elapsed_ms = 0U;
             s_demo.state           = DEMO_RAMP_IN;
-            HookMarkUiDirty(0U);
-            s_demo.last_step_tick = HAL_GetTick();
+            s_demo.last_step_tick  = HAL_GetTick();
+            HookNotifyUrgent();
         }
         return;
     }
@@ -840,7 +818,6 @@ void MotionTraj_DemoUpdate(uint32_t now)
         {
             s_demo.env   = 1.0f;
             s_demo.state = DEMO_CRUISE;
-            HookMarkUiDirty(0U);
         }
         else
         {
@@ -905,18 +882,18 @@ void MotionTraj_DemoUpdate(uint32_t now)
     {
         kin->cur_x_mm          = COREXY_MAX_X_MM;
         s_demo.last_step_dt_ms = 0U;
-        HookNotifyCoord();
         HookEstopAll();
-        HookSetToast("到右上限!已急停");
+        HookNotifyEvent("SOFT_LIMIT", "X_MAX");
+        HookNotifyUrgent();
         return;
     }
     if (kin->cur_y_mm > COREXY_MAX_Y_MM)
     {
         kin->cur_y_mm          = COREXY_MAX_Y_MM;
         s_demo.last_step_dt_ms = 0U;
-        HookNotifyCoord();
         HookEstopAll();
-        HookSetToast("到下上限!已急停");
+        HookNotifyEvent("SOFT_LIMIT", "Y_MAX");
+        HookNotifyUrgent();
         return;
     }
 #endif
@@ -934,13 +911,11 @@ void MotionTraj_DemoUpdate(uint32_t now)
     HookSetRpm((finish_after_step != 0U) ? 0U : seg_rpm);
 
     (void)CoreXYKin_MoveToAbsCurrentMM(seg_rpm, 0U, finish_after_step);
-    HookNotifyCoord();
 
     if (finish_after_step != 0U)
     {
         s_demo.last_step_dt_ms = 0U;
         s_demo.state           = DEMO_IDLE;
-        HookMarkUiDirty(0U);
         HookNotifyUrgent();
     }
 }

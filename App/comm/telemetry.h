@@ -1,7 +1,7 @@
 /**
   ******************************************************************************
   * @file    telemetry.h
-  * @brief   ESP32-B 非阻塞状态遥测上报模块（$CXY,...*CS\r\n）
+  * @brief   ESP32 非阻塞状态遥测上报模块（$TEL,...*CS\r\n）
   ******************************************************************************
   */
 
@@ -12,19 +12,20 @@
 extern "C" {
 #endif
 
-#include "app_types.h"
 #include <stdint.h>
 
-typedef struct
-{
-    UiMenu_t    (*get_cur_menu)(void);
-    DemoShape_t (*get_demo_cursor)(void);
-} TelemetryUiHooks_t;
+/* 初始化遥测模块（默认开启周期遥测） */
+void Telemetry_Init(void);
 
-void Telemetry_Init(const TelemetryUiHooks_t *ui_hooks);
+/* 开启或暂停周期遥测推送（OTA 切换前或静默调试时可关闭） */
+void Telemetry_SetEnabled(uint8_t enabled);
+uint8_t Telemetry_IsEnabled(void);
 
 /* 标记发生状态跳变或按键事件，下一帧按 25ms 最小间隔尽快上报 */
 void Telemetry_RequestUrgent(void);
+
+/* 忽略周期节流，立即发送一帧当前遥测（响应 TEL=NOW 指令） */
+void Telemetry_ForceSendNow(void);
 
 /* 周期推送遥测帧（内部自带空闲 80ms / 运动 55ms / 紧急 25ms 节流与异步发包检查） */
 void Telemetry_Tick(uint32_t now);
