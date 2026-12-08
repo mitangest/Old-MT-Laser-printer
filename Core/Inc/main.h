@@ -57,10 +57,10 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define LED_G_Pin GPIO_PIN_2
+#define LED_G_GPIO_Port GPIOB
 #define M2_UART_TX_Pin GPIO_PIN_10
 #define M2_UART_TX_GPIO_Port GPIOB
-#define LED_G_Pin GPIO_PIN_15
-#define LED_G_GPIO_Port GPIOA
 #define M2_UART_RX_Pin GPIO_PIN_11
 #define M2_UART_RX_GPIO_Port GPIOC
 #define M3_TX_Pin GPIO_PIN_12
