@@ -50,70 +50,27 @@ static void UpdateVelocityEstimate(const MotionSnapshot_t *snap, uint32_t now)
         return;
     }
 
-    uint8_t homing_busy = ((snap->homing_state != HOMING_IDLE) &&
-                           (snap->homing_state != HOMING_DONE)) ? 1U : 0U;
-    if (homing_busy != 0U)
+    s_rt_vx_mms  = ((snap->x_mm - s_vel_prev_x) * 1000.0f) / (float)v_dt;
+    s_rt_vy_mms  = ((snap->y_mm - s_vel_prev_y) * 1000.0f) / (float)v_dt;
+    s_rt_spd_mms = sqrtf(s_rt_vx_mms * s_rt_vx_mms + s_rt_vy_mms * s_rt_vy_mms);
+    if (s_rt_spd_mms < 0.2f)
     {
-        if (snap->homing_state == HOMING_X_FAST)
-        {
-            s_rt_vx_mms  = -((float)HOMING_RPM * COREXY_BELT_MM_PER_REV) / 60.0f;
-            s_rt_vy_mms  = 0.0f;
-            s_rt_spd_mms = -s_rt_vx_mms;
-            s_rt_rpm_est = HOMING_RPM;
-        }
-        else if (snap->homing_state == HOMING_X_SLOW)
-        {
-            s_rt_vx_mms  = -((float)HOMING_SLOW_RPM * COREXY_BELT_MM_PER_REV) / 60.0f;
-            s_rt_vy_mms  = 0.0f;
-            s_rt_spd_mms = -s_rt_vx_mms;
-            s_rt_rpm_est = HOMING_SLOW_RPM;
-        }
-        else if (snap->homing_state == HOMING_Y_FAST)
-        {
-            s_rt_vx_mms  = 0.0f;
-            s_rt_vy_mms  = -((float)HOMING_RPM * COREXY_BELT_MM_PER_REV) / 60.0f;
-            s_rt_spd_mms = -s_rt_vy_mms;
-            s_rt_rpm_est = HOMING_RPM;
-        }
-        else if (snap->homing_state == HOMING_Y_SLOW)
-        {
-            s_rt_vx_mms  = 0.0f;
-            s_rt_vy_mms  = -((float)HOMING_SLOW_RPM * COREXY_BELT_MM_PER_REV) / 60.0f;
-            s_rt_spd_mms = -s_rt_vy_mms;
-            s_rt_rpm_est = HOMING_SLOW_RPM;
-        }
-        else
-        {
-            s_rt_vx_mms  = 0.0f;
-            s_rt_vy_mms  = 0.0f;
-            s_rt_spd_mms = 0.0f;
-            s_rt_rpm_est = 0U;
-        }
+        s_rt_vx_mms  = 0.0f;
+        s_rt_vy_mms  = 0.0f;
+        s_rt_spd_mms = 0.0f;
+        s_rt_rpm_est = 0U;
+    }
+    else if (snap->rt_rpm != 0U)
+    {
+        s_rt_rpm_est = snap->rt_rpm;
+    }
+    else if (snap->demo_phase != DEMO_IDLE)
+    {
+        s_rt_rpm_est = (uint16_t)((s_rt_spd_mms * 60.0f) / COREXY_BELT_MM_PER_REV + 0.5f);
     }
     else
     {
-        s_rt_vx_mms  = ((snap->x_mm - s_vel_prev_x) * 1000.0f) / (float)v_dt;
-        s_rt_vy_mms  = ((snap->y_mm - s_vel_prev_y) * 1000.0f) / (float)v_dt;
-        s_rt_spd_mms = sqrtf(s_rt_vx_mms * s_rt_vx_mms + s_rt_vy_mms * s_rt_vy_mms);
-        if (s_rt_spd_mms < 0.2f)
-        {
-            s_rt_vx_mms  = 0.0f;
-            s_rt_vy_mms  = 0.0f;
-            s_rt_spd_mms = 0.0f;
-            s_rt_rpm_est = 0U;
-        }
-        else if (snap->rt_rpm != 0U)
-        {
-            s_rt_rpm_est = snap->rt_rpm;
-        }
-        else if (snap->demo_phase != DEMO_IDLE)
-        {
-            s_rt_rpm_est = (uint16_t)((s_rt_spd_mms * 60.0f) / COREXY_BELT_MM_PER_REV + 0.5f);
-        }
-        else
-        {
-            s_rt_rpm_est = 0U;
-        }
+        s_rt_rpm_est = 0U;
     }
 
     s_vel_prev_x = snap->x_mm;
@@ -139,15 +96,13 @@ static uint8_t SendTelemetrySnapshot(const MotionSnapshot_t *snap, uint32_t now)
 
     int blen = snprintf(
         s_body_buf, sizeof(s_body_buf),
-        "TEL,X=%s,Y=%s,VX=%s,VY=%s,SPD=%s,RPM=%u,EN=%u,ORG=%u,XH=%u,YH=%u,LX=%u,LY=%u,STATE=%s,SHAPE=%u,ZT=%s,ZS=%s",
+        "TEL,X=%s,Y=%s,VX=%s,VY=%s,SPD=%s,RPM=%u,EN=%u,ORG=%u,XH=%u,YH=%u,STATE=%s,SHAPE=%u,ZT=%s,ZS=%s",
         sx, sy, svx, svy, sspd,
         (unsigned)out_rpm,
         (unsigned)snap->locked,
         (unsigned)snap->origin_valid,
         (unsigned)snap->x_homed_ok,
         (unsigned)snap->y_homed_ok,
-        (unsigned)snap->limit_x_trig,
-        (unsigned)snap->limit_y_trig,
         (snap->state_code != NULL) ? snap->state_code : "IDLE",
         (unsigned)snap->demo_shape,
         szt,

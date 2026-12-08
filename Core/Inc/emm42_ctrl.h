@@ -16,7 +16,6 @@ extern "C" {
 
 #include "app_config.h"
 #include "app_types.h"
-#include "bsp_input.h"
 #include "main.h"
 
 /* ======================== 对外控制接口（兼容原有调用方） ======================== */
@@ -64,9 +63,7 @@ void CoreXY_CircleStop(void);
 void CoreXY_CircleToggle(void);
 uint8_t CoreXY_IsCircleActive(void);
 
-/* 限位开关与实时坐标状态查询（左上角校准点为 (0,0)，向右 X+，向下 Y+，单位 mm） */
-uint8_t CoreXY_IsLimitXTriggered(void);
-uint8_t CoreXY_IsLimitYTriggered(void);
+/* 实时坐标状态查询（软件标定原点为 (0,0)，向右 X+，向下 Y+，单位 mm） */
 void CoreXY_GetCurrentPositionMM(float *out_x_mm, float *out_y_mm);
 
 /* 参数配置与全局使能急停接口 */

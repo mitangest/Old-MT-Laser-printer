@@ -95,8 +95,8 @@ uint8_t calc_xor(const char *payload, size_t len) {
 | 命令 (`<OP>[=<ARGS>]`) | 参数说明 | 默认应答行为 | 功能说明 |
 | :--- | :--- | :--- | :--- |
 | `PING` | 无 | 必回 `ACK,UPTIME=<ms>` | 链路保活与探活 |
-| `VER` | 无 | 必回 `ACK,FW=2.0.0,PROTO=2` | 查询 App 版本与文本协议版本 |
-| `INFO` | 无 | 必回 `ACK,HW=...,FW=...,PROTO=...,BL=1,MAX_X=...,MAX_Y=...,APP_ADDR=0x08010000` | 查询硬件与行程能力 |
+| `VER` | 无 | 必回 `ACK,FW=2.1.0,PROTO=2` | 查询 App 版本与文本协议版本 |
+| `INFO` | 无 | 必回 `ACK,HW=...,FW=...,PROTO=...,BL=1,LIM=0,MAX_X=...,MAX_Y=...,APP_ADDR=0x08010000` | 查询硬件与行程能力（`LIM=0` 表示无硬件限位开关） |
 | `TEL=ON\|OFF\|NOW` | `ON`/`1`, `OFF`/`0`, `NOW` | 必回 `ACK`（`NOW` 额外立即发一帧 `$TEL`） | 开关周期遥测，或立即拉取一帧 |
 | `OTA_ENTER` 或 `OTA_ENTER=<baud>`（别名 `BOOT`） | 可选波特率：`115200`/`230400`/`460800`/`921600`（默认 `115200`） | 急停三电机 → 回 `ACK` + `$EVT,OTA_REBOOT,ENTERING_BL` → 软复位进入 Bootloader | **进入远程固件升级模式** |
 | `ESTOP` | 无 | 必回 `ACK` + `$EVT,ESTOP,REMOTE` | 全局三电机最高优先级插队急停 |
@@ -105,14 +105,15 @@ uint8_t calc_xor(const char *payload, size_t len) {
 | `HOLD=<DIR>[,<rpm>]` | `<DIR>` ∈ `U,D,L,R,UL,UR,DL,DR`；`<rpm>` ∈ `[8, 220]` | `seq==0` 成功静默；`seq>0` 或失败必回 | 8 向连续移动（内置 **450 ms 看门狗**，需 ≤ 200 ms 续发） |
 | `HOLD=V,<ux>,<uy>[,<rpm>]` | 任意方向向量（自动归一化，模长须 `>0.1`）；`<rpm>` ∈ `[8, 220]` | 同上 | 360° 模拟摇杆向量移动（450 ms 看门狗） |
 | `HOLD=STOP` 或 `HOLD=0` | 无 | 同上 | 停止 XY 连续移动 |
-| `Z_HOLD=U\|D\|F\|R[,<rpm>]` | `U`/`F` 正转上升，`D`/`R` 反转下降；`<rpm>` ∈ `[8, 300]` | 同上 | Z 轴丝杆升降（450 ms 看门狗） |
+| `Z_HOLD=U\|D\|F\|R[,<rpm>]` | `U`/`F` 上升（`ZT` 增），`D`/`R` 下降（`ZT` 减）；`<rpm>` ∈ `[8, 300]`（v2.1.0 已在 STM32 端校正电机 3 转向） | 同上 | Z 轴丝杆升降（450 ms 看门狗） |
 | `Z_HOLD=STOP` 或 `Z_HOLD=0` | 无 | 同上 | 停止 Z 轴移动 |
 | `Z_ZERO` | 无 | 必回 `ACK` | Z 轴当前圈数与电机 3 编码器清零 |
-| `GOTO=<x>,<y>[,<rpm>]` | 绝对坐标 (mm)，`<rpm>` ∈ `[8, 220]`（默认 `80`） | 必回 `ACK` / `NAK` | S 曲线定点绝对移动（受软/硬限位保护） |
+| `XY_ZERO` | 无 | 必回 `ACK` + `$EVT,ORIGIN_SET,XY` | 将当前 XY 位置设为 `(0.0, 0.0)` 软件原点、清零 M1/M2 编码器零点，并激活 `[0..280] × [0..180]` 双向软件限位 |
+| `SET_ZERO=XY\|X\|Y\|Z\|ALL\|CLEAR` | `XY`/`X`/`Y`/`Z`/`ALL` 设零，`CLEAR` 清除软件原点 | 必回 `ACK,MODE=<arg>` + `$EVT,ORIGIN_SET` / `$EVT,ORIGIN_CLEARED` | 灵活设零单轴/全轴，或 `CLEAR` 解除软限位以便自由移动重选原点 |
+| `GOTO=<x>,<y>[,<rpm>]` | 绝对坐标 (mm)，`<rpm>` ∈ `[8, 220]`（默认 `80`） | 必回 `ACK` / `NAK` | S 曲线定点绝对移动（已标定软件原点时自动限幅在 `[0..280] × [0..180]`） |
 | `STEP=<dx>,<dy>[,<rpm>]` | 相对增量 (mm)，`<rpm>` ∈ `[8, 220]`（默认 `65`） | 必回 `ACK` / `NAK` | S 曲线相对增量移动 |
 | `GOTO_ZERO` / `GOTO_CENTER` / `GOTO_XMAX` / `GOTO_YMAX` / `GOTO_MAX` | 无 | 必回 `ACK` / `NAK` | 快捷定位至 `(0,0)` / `(140,90)` / X 上限 / Y 上限 / `(280,180)` |
-| `HOME=X\|Y\|XY\|STOP` | `X` / `Y` / `XY` 校准，`STOP` 中止 | 必回 `ACK` / `NAK` | 二段式限位精校回零（完成后推送 `$EVT,HOME_OK,...`） |
-| `DEMO=START[,<0..6>]` / `DEMO=STOP` | 图形编号 `0`圆 `1`三角 `2`梯形 `3`正方 `4`菱形 `5`八字 `6`五角星 | 必回 `ACK` / `NAK` | 启停 2 圈内图形演示（自动边界检查与居中） |
+| `DEMO=START[,<0..6>]` / `DEMO=STOP` | 图形编号 `0`圆 `1`三角 `2`梯形 `3`正方 `4`菱形 `5`八字 `6`五角星 | 必回 `ACK` / `NAK` | 启停 2 圈内图形演示（已设软件原点时自动边界检查与居中） |
 | `SHAPE=<0..6>` | 空闲态预选图形编号 | 必回 `ACK` / `NAK` | 设置默认演示图形 |
 
 ### 3.3 上行帧类型（STM32 → ESP32）
@@ -136,27 +137,26 @@ $NAK,<seq>,<cmd>,<err_code>,<reason>*CS\r\n
 | `1` | `ESP_ERR_BAD_CS` | 帧 XOR 校验失败或校验和格式非 2 位 Hex |
 | `2` | `ESP_ERR_UNKNOWN_CMD` | 未知命令 |
 | `3` | `ESP_ERR_BAD_ARG` | 参数数量不对、格式错误或越界 |
-| `4` | `ESP_ERR_BUSY` | 状态机互斥繁忙（例如回零或演示期间收到 `GOTO`） |
-| `5` | `ESP_ERR_REJECTED` | 安全联锁拒绝（例如 X 限位已触发时要求继续向左移动） |
+| `4` | `ESP_ERR_BUSY` | 状态机互斥繁忙（例如演示/定位期间收到 `SET_ZERO` 或 `GOTO`） |
+| `5` | `ESP_ERR_REJECTED` | 运动层安全策略拒绝 |
 
 #### (3) 周期状态遥测 `$TEL`
 上报节流周期：空闲 `80 ms`、运动中 `55 ms`、状态突变紧急事件最小 `25 ms`。
 
 ```text
-$TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,LX=0,LY=0,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*27\r\n
+$TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*26\r\n
 ```
 
 | 字段 | 类型 | 说明 |
 | :--- | :--- | :--- |
-| `X`, `Y` | float (1 位小数) | 工作台当前坐标（mm；原点左上角，右 `X+`，下 `Y+`，上限 `280.0 × 180.0`） |
+| `X`, `Y` | float (1 位小数) | 工作台当前坐标（mm；软件原点 `(0,0)` 在左上角，右 `X+`，下 `Y+`，标定后软限位 `[0..280.0] × [0..180.0]`） |
 | `VX`, `VY`, `SPD` | float (1 位小数) | 实时分速度与合速度估算（mm/s） |
 | `RPM` | uint16 | 当前运动/估算转速（RPM） |
 | `EN` | `0` / `1` | 三电机锁轴状态（`1`=锁轴，`0`=松轴） |
-| `ORG`, `XH`, `YH` | `0` / `1` | 双轴原点已标定 / X 已标定 / Y 已标定 |
-| `LX`, `LY` | `0` / `1` | X / Y 常闭限位触发态（`1`=已撞开或断线，`0`=正常） |
-| `STATE` | string | 枚举：`IDLE`, `HOME_BOOT`, `HOME_X`, `HOME_Y`, `HOME_XY`, `GOTO`, `DEMO_CENTER`, `DEMO_RUN`, `DEMO_STOP`, `JOG`, `JOG_U`, `JOG_D`, `JOG_L`, `JOG_R`, `JOG_UL`, `JOG_UR`, `JOG_DL`, `JOG_DR` |
+| `ORG`, `XH`, `YH` | `0` / `1` | XY 软件原点已标定 / X 软件原点已设 / Y 软件原点已设（`1` 时启用对应轴双向软件限位；`0` 时允许自由点动寻找原点） |
+| `STATE` | string | 枚举：`IDLE`, `GOTO`, `DEMO_CENTER`, `DEMO_RUN`, `DEMO_STOP`, `JOG`, `JOG_U`, `JOG_D`, `JOG_L`, `JOG_R`, `JOG_UL`, `JOG_UR`, `JOG_DL`, `JOG_DR` |
 | `SHAPE` | `0..6` | 当前选中/运行图形编号 |
-| `ZT`, `ZS` | float / string | Z 轴当前圈数（1 位小数）/ Z 轴状态（`IDLE`, `UP`, `DN`） |
+| `ZT`, `ZS` | float / string | Z 轴当前圈数（1 位小数，上升增/下降减）/ Z 轴状态（`IDLE`, `UP`, `DN`） |
 
 #### (4) 异步告警/状态事件 `$EVT`
 ```text
@@ -165,14 +165,11 @@ $EVT,<event_code>,<detail>*CS\r\n
 
 | `event_code` | 常见 `detail` | 触发场景 |
 | :--- | :--- | :--- |
-| `BOOT` | `APP_READY,VER=2.0.0` | App 上电（或 OTA 升级重启）初始化完成后立即上报 |
+| `BOOT` | `APP_READY,VER=2.1.0` | App 上电（或 OTA 升级重启）初始化完成后立即上报（直接进入 `IDLE` 待机） |
 | `OTA_REBOOT` | `ENTERING_BL` | 收到 `OTA_ENTER` 即将软复位进入 Bootloader |
-| `HOME_OK` | `BOOT_XY` / `XY` / `X` / `Y` | 限位回零精校成功并已清零 |
-| `HOME_FAIL` | `X_STUCK` / `Y_STUCK` | 连续回退 3 次限位仍未释放（请查微动开关或断线） |
-| `HOME_ABORT` | `USER` | 回零被手动或远程中止 |
-| `LIMIT_HIT` | `X` / `Y` / `XY` | 运动过程中撞上硬限位并已急停 |
-| `LIMIT_BLOCK` | `X` / `Y` | 限位已触发，拦截继续向限位方向起步 |
-| `SOFT_LIMIT` | `X_MAX` / `Y_MAX` / `XY_MAX` | 到达工作区软限位边界已停机 |
+| `ORIGIN_SET` | `XY` / `X` / `Y` / `ALL` | 已将当前位置设为软件原点并激活对应轴 `[0..MAX]` 软件限位 |
+| `ORIGIN_CLEARED` | `XY` | 已清除软件原点标定标志，解除软件限位以便自由移动 |
+| `SOFT_LIMIT` | `X_MIN` / `Y_MIN` / `XY_MIN` / `X_MAX` / `Y_MAX` / `XY_MAX` | 已标定软件原点时触达 `0.0` 下限或 `280/180` 上限已停机 |
 | `ESTOP` | `REMOTE` / `LOCAL` | 触发急停 |
 
 ---

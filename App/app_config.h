@@ -15,15 +15,14 @@ extern "C" {
 #include "main.h"
 
 /* ======================== 1. 机械标定与坐标系参数 ======================== */
-/* 物理坐标系：左上角限位交点为 (0,0)，向右 X+，向下/后 Y+，向左 X-，向上/前 Y- */
+/* 物理坐标系：软件标定原点为 (0,0)，向右 X+，向下/后 Y+，向左 X-，向上/前 Y- */
 
 #define MOTOR1_DIR_INVERT           0U      /* 电机1 (CoreXY A) 转向反转标志 */
 #define MOTOR2_DIR_INVERT           0U      /* 电机2 (CoreXY B) 转向反转标志 */
-#define MOTOR3_DIR_INVERT           0U      /* 电机3 (Z轴丝杆)  转向反转标志 */
+#define MOTOR3_DIR_INVERT           1U      /* 电机3 (Z轴丝杆)  转向反转标志（修正上下反向） */
 
-#define COREXY_SWAP_XY              0U
-#define COREXY_INVERT_X             1U
-#define COREXY_INVERT_Y             1U
+#define COREXY_INVERT_X             1U      /* 1=反转 CoreXY X 轴映射（修正左右移动反向） */
+#define COREXY_INVERT_Y             0U      /* 0=保持 CoreXY Y 轴映射不变 */
 
 #define COREXY_GT2_TEETH            20U     /* GT2-20 齿同步轮 */
 #define COREXY_GT2_PITCH_MM         2.0f    /* 同步带齿距 2.0 mm */
@@ -59,7 +58,7 @@ extern "C" {
 #define RX_MAX_FRAME_LEN            36U
 #define RX_FRAME_TIMEOUT_MS         25U
 
-/* ======================== 3. 点动、长按、回零与 Z 轴参数 ======================== */
+/* ======================== 3. 点动、长按与 Z 轴参数 ======================== */
 
 #define COREXY_JOG_TURNS            1.0f    /* 单次点动默认圈数 (40.0 mm) */
 #define MOTOR_DEFAULT_RPM           60U     /* 默认点动转速 */
@@ -68,24 +67,11 @@ extern "C" {
 #define MOTOR_DEFAULT_DEC           MOTOR_DEFAULT_ACC
 #define MOTOR_DEFAULT_VRAMP         80U
 
-/* 二段式高精度限位回零参数 */
-#define HOMING_RPM                  40U     /* 阶段1：快速找限位转速 (26.7 mm/s) */
-#define HOMING_ACC                  8U
-#define HOMING_BACKOFF_MM           3.2f    /* 撞限位后自动回退释放距离 */
-#define HOMING_BACKOFF_RPM          30U     /* 回退释放转速 */
-#define HOMING_SLOW_RPM             8U      /* 阶段2：慢速精触限位转速 (5.33 mm/s) */
-#define HOMING_X_RPM                HOMING_RPM
-#define HOMING_X_ACC                HOMING_ACC
-#define HOMING_FAST_SETTLE_MS       120U
-#define HOMING_BACKOFF_WAIT_MS      300U
-#define HOMING_BACKOFF_MAX_TRIES    3U
-#define HOMING_XY_SETTLE_MS         160U
-#define HOMING_ZERO_SETTLE_MS       80U
-
-/* 菜单 1 长按 / 摇杆连续移动参数 */
+/* 远程长按 / 摇杆连续移动参数 */
 #define COORD_HOLD_RPM              60U     /* 常规长按转速 (40.0 mm/s) */
 #define COORD_HOLD_DT_MS            10U     /* 流式插补步进周期 10 ms (100 Hz) */
-#define COORD_SLOW_ZONE_MM          6.0f    /* 靠近限位前自动平滑降速缓触区间 */
+#define COORD_SLOW_ZONE_MM          6.0f    /* 靠近软件边界前自动平滑降速缓触区间 */
+#define COORD_SLOW_MIN_RPM          8U      /* 贴近 0.0mm 软件下限时的最低缓触转速 */
 #define COORD_HOLD_ACC              15U
 
 /* Z 轴丝杆长按参数 */
@@ -102,10 +88,7 @@ extern "C" {
 #define CIRCLE_MAX_RPM              220U    /* 插补单步转速上限 */
 #define DEMO_SAFE_MARGIN_MM         3.0f    /* 图形包络与边界安全余量 */
 
-/* ======================== 5. 限位、版本与通信定时参数 ======================== */
-
-#define LIMIT_TRIG_LEVEL            GPIO_PIN_SET /* 常闭 NC 上拉：高电平=撞限位或断线 */
-#define LIMIT_FILTER_MAX            2U      /* 限位 2 ms 极速硬件定时滤波 */
+/* ======================== 5. 版本与通信定时参数 ======================== */
 
 #define BOOT_DISABLE_GUARD_MS       500U
 #define CFG_RETRY_INTERVAL_MS       1000U
@@ -113,12 +96,12 @@ extern "C" {
 
 /* 固件版本与 ESP32 文本通信协议版本 */
 #define APP_FW_VER_MAJOR            2U
-#define APP_FW_VER_MINOR            0U
+#define APP_FW_VER_MINOR            1U
 #define APP_FW_VER_PATCH            0U
 #define APP_FW_VERSION_U32          (((uint32_t)APP_FW_VER_MAJOR << 16) | \
                                      ((uint32_t)APP_FW_VER_MINOR << 8)  | \
                                      ((uint32_t)APP_FW_VER_PATCH))
-#define APP_FW_VERSION_STR          "2.0.0"
+#define APP_FW_VERSION_STR          "2.1.0"
 #define ESP_TEXT_PROTO_VER          2U
 
 #define ESP_LINE_MAX_LEN            192U

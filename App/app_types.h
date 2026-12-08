@@ -70,30 +70,19 @@ typedef enum
 typedef enum
 {
     MOTION_MODE_IDLE   = 0, /* 空闲待机 */
-    MOTION_MODE_HOMING = 1, /* 上电/手动回零精校 */
-    MOTION_MODE_JOG    = 2, /* 实体长按/上位机八向/摇杆360°连续移动 */
-    MOTION_MODE_GOTO   = 3, /* S曲线绝对/相对定点移动 */
-    MOTION_MODE_DEMO   = 4  /* 多图形轨迹演示 */
+    MOTION_MODE_JOG    = 1, /* 上位机八向/摇杆360°连续移动 */
+    MOTION_MODE_GOTO   = 2, /* S曲线绝对/相对定点移动 */
+    MOTION_MODE_DEMO   = 3  /* 多图形轨迹演示 */
 } MotionMode_t;
 
 typedef enum
 {
-    HOMING_IDLE = 0,
-    HOMING_BOOT_WAIT,       /* 上电等待驱动器就绪后自动启动 XY 连校 */
-    HOMING_X_FAST,          /* 阶段1：40 RPM 快速左移找 X 限位 */
-    HOMING_X_BACKOFF_START, /* 初撞停稳后向右回退 3.2 mm 释放微动开关 */
-    HOMING_X_BACKOFF_WAIT,  /* 等待右退完成并确认 LIMIT_X 释放 */
-    HOMING_X_SLOW,          /* 阶段2：8 RPM 慢速精触 X 零点 */
-    HOMING_SETTLE_X_DONE,   /* X 精触停稳清零编码器锚点 */
-    HOMING_XY_WAIT_Y,       /* 双轴连校：X 完成后切入 Y 轴 */
-    HOMING_Y_FAST,          /* 阶段1：40 RPM 快速前移找 Y 限位 */
-    HOMING_Y_BACKOFF_START, /* 初撞停稳后向下回退 3.2 mm 释放微动开关 */
-    HOMING_Y_BACKOFF_WAIT,  /* 等待下退完成并确认 LIMIT_Y 释放 */
-    HOMING_Y_SLOW,          /* 阶段2：8 RPM 慢速精触 Y 零点 */
-    HOMING_SETTLE_Y_DONE,   /* Y 精触停稳清零编码器锚点 */
-    HOMING_SETTLE_XY_DONE,  /* XY 双轴精触完成后统一置 (0.0, 0.0) */
-    HOMING_DONE
-} HomingState_t;
+    ZERO_MODE_X     = 0,    /* 将当前 X 位置设为 0.0 mm 软件原点 */
+    ZERO_MODE_Y     = 1,    /* 将当前 Y 位置设为 0.0 mm 软件原点 */
+    ZERO_MODE_XY    = 2,    /* 将当前 XY 位置设为 (0.0, 0.0) 软件原点 */
+    ZERO_MODE_ALL   = 3,    /* 同时清零 XY 软件原点与 Z 轴圈数 */
+    ZERO_MODE_CLEAR = 4     /* 清除软件原点标定标志，解除双向软限位以便自由调整 */
+} ZeroMode_t;
 
 typedef enum
 {
@@ -135,8 +124,7 @@ typedef enum
     MOTION_CMD_STOP_ALL,       /* 常规停止当前运动/定位/演示 */
     MOTION_CMD_ENABLE_SET,     /* param_u8: 1=锁轴, 0=松轴 */
     MOTION_CMD_ENABLE_TOGGLE,  /* 全局锁轴/松轴翻转 */
-    MOTION_CMD_HOME_START,     /* param_u8: 0=X, 1=Y, 2=XY */
-    MOTION_CMD_HOME_ABORT,     /* 中止当前回零 */
+    MOTION_CMD_SET_ZERO,       /* param_u8: ZeroMode_t（软件设零/清零原点） */
     MOTION_CMD_GOTO_ABS,       /* x, y, rpm */
     MOTION_CMD_GOTO_REL,       /* x=dx, y=dy, rpm */
     MOTION_CMD_GOTO_STOP,      /* 停止 GOTO */
@@ -165,9 +153,6 @@ typedef struct
 typedef struct
 {
     MotionMode_t    mode;
-    HomingState_t   homing_state;
-    uint8_t         homing_is_xy_seq;
-    uint8_t         is_boot_homing;
     DemoPhase_t     demo_phase;
     DemoShape_t     demo_shape;
     uint8_t         goto_active;
@@ -183,8 +168,6 @@ typedef struct
     uint8_t         origin_valid;
     uint8_t         x_homed_ok;
     uint8_t         y_homed_ok;
-    uint8_t         limit_x_trig;
-    uint8_t         limit_y_trig;
     const char     *state_code;
 } MotionSnapshot_t;
 

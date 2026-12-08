@@ -7,7 +7,6 @@
 
 #include "motion_traj.h"
 #include "app_config.h"
-#include "bsp_input.h"
 #include "corexy_kinematics.h"
 #include <math.h>
 #include <string.h>
@@ -305,26 +304,21 @@ HAL_StatusTypeDef MotionTraj_GotoStart(float target_x_mm, float target_y_mm, uin
 {
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
 
-    if ((kin->x_homed_ok != 0U) && (target_x_mm < 0.0f)) target_x_mm = 0.0f;
-    if ((kin->y_homed_ok != 0U) && (target_y_mm < 0.0f)) target_y_mm = 0.0f;
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (target_x_mm > COREXY_MAX_X_MM) target_x_mm = COREXY_MAX_X_MM;
-    if (target_y_mm > COREXY_MAX_Y_MM) target_y_mm = COREXY_MAX_Y_MM;
+    if (kin->x_homed_ok != 0U)
+    {
+        if (target_x_mm < 0.0f)            target_x_mm = 0.0f;
+        if (target_x_mm > COREXY_MAX_X_MM) target_x_mm = COREXY_MAX_X_MM;
+    }
+    if (kin->y_homed_ok != 0U)
+    {
+        if (target_y_mm < 0.0f)            target_y_mm = 0.0f;
+        if (target_y_mm > COREXY_MAX_Y_MM) target_y_mm = COREXY_MAX_Y_MM;
+    }
 #endif
 
     float dx = target_x_mm - kin->cur_x_mm;
     float dy = target_y_mm - kin->cur_y_mm;
-
-    if ((dx < -0.05f) && (BspInput_IsLimitXTriggered() != 0U))
-    {
-        HookNotifyEvent("LIMIT_BLOCK", "X");
-        return HAL_ERROR;
-    }
-    if ((dy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U))
-    {
-        HookNotifyEvent("LIMIT_BLOCK", "Y");
-        return HAL_ERROR;
-    }
 
     float dist_mm = sqrtf(dx * dx + dy * dy);
     if (dist_mm < 0.08f)
@@ -398,42 +392,8 @@ void MotionTraj_GotoLatchAbort(uint32_t now)
     CoreXYKin_SyncCmdAbsPulsesToCurrent();
 }
 
-void MotionTraj_GotoSafetyCheck(uint32_t now)
-{
-    if (s_goto.active == 0U)
-    {
-        return;
-    }
-
-    CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-    float total_dx = s_goto.target_x_mm - s_goto.start_x_mm;
-    float total_dy = s_goto.target_y_mm - s_goto.start_y_mm;
-    uint8_t hit_x  = ((total_dx < -0.05f) && (BspInput_IsLimitXTriggered() != 0U)) ? 1U : 0U;
-    uint8_t hit_y  = ((total_dy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U)) ? 1U : 0U;
-
-    if ((hit_x != 0U) || (hit_y != 0U))
-    {
-        HookEstopAll();
-        CoreXYKin_ScheduleReanchorAfterEstop(now);
-        s_goto.active = 0U;
-        HookSetRpm(0U);
-        HookNotifyUrgent();
-        if (!((s_goto.target_x_mm <= 0.2f) && (s_goto.target_y_mm <= 0.2f) &&
-              (kin->cur_x_mm < 1.8f) && (kin->cur_y_mm < 1.8f)))
-        {
-            HookNotifyEvent("LIMIT_HIT", (hit_x && hit_y) ? "XY" : (hit_x ? "X" : "Y"));
-        }
-    }
-}
-
 void MotionTraj_GotoUpdate(uint32_t now)
 {
-    if (s_goto.active == 0U)
-    {
-        return;
-    }
-
-    MotionTraj_GotoSafetyCheck(now);
     if (s_goto.active == 0U)
     {
         return;
@@ -503,23 +463,10 @@ uint8_t MotionTraj_IsGotoActive(void)
 uint8_t MotionTraj_DemoStart(DemoShape_t shape)
 {
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-    uint8_t lim_x = BspInput_IsLimitXTriggered();
-    uint8_t lim_y = BspInput_IsLimitYTriggered();
 
     if (shape >= DEMO_SHAPE_COUNT)
     {
         shape = DEMO_SHAPE_CIRCLE;
-    }
-
-    if ((lim_x != 0U) && (kin->x_homed_ok == 0U))
-    {
-        HookNotifyEvent("LIMIT_BLOCK", "X");
-        return 0U;
-    }
-    if ((lim_y != 0U) && (kin->y_homed_ok == 0U))
-    {
-        HookNotifyEvent("LIMIT_BLOCK", "Y");
-        return 0U;
     }
 
     HookEnsureEnabled();
@@ -528,30 +475,27 @@ uint8_t MotionTraj_DemoStart(DemoShape_t shape)
     GetShapeBoundsMM(shape, &need_left, &need_right, &need_up, &need_down);
 
     uint8_t out_of_range = 0U;
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
     if (kin->x_homed_ok != 0U)
     {
-        if ((lim_x != 0U) || ((kin->cur_x_mm - need_left) < 0.0f)) out_of_range = 1U;
+        if (((kin->cur_x_mm - need_left) < 0.0f) || ((kin->cur_x_mm + need_right) > COREXY_MAX_X_MM))
+        {
+            out_of_range = 1U;
+        }
     }
     if (kin->y_homed_ok != 0U)
     {
-        if ((lim_y != 0U) || ((kin->cur_y_mm - need_up) < 0.0f)) out_of_range = 1U;
-    }
-#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (((kin->cur_x_mm + need_right) > COREXY_MAX_X_MM) ||
-        ((kin->cur_y_mm + need_down) > COREXY_MAX_Y_MM))
-    {
-        out_of_range = 1U;
+        if (((kin->cur_y_mm - need_up) < 0.0f) || ((kin->cur_y_mm + need_down) > COREXY_MAX_Y_MM))
+        {
+            out_of_range = 1U;
+        }
     }
 #endif
 
     if (out_of_range != 0U)
     {
-        float tx = ((kin->x_homed_ok != 0U) || ((kin->cur_x_mm + need_right) > COREXY_MAX_X_MM))
-                       ? (0.5f * COREXY_MAX_X_MM)
-                       : kin->cur_x_mm;
-        float ty = ((kin->y_homed_ok != 0U) || ((kin->cur_y_mm + need_down) > COREXY_MAX_Y_MM))
-                       ? (0.5f * COREXY_MAX_Y_MM)
-                       : kin->cur_y_mm;
+        float tx = (kin->x_homed_ok != 0U) ? (0.5f * COREXY_MAX_X_MM) : kin->cur_x_mm;
+        float ty = (kin->y_homed_ok != 0U) ? (0.5f * COREXY_MAX_Y_MM) : kin->cur_y_mm;
         float dx_c    = tx - kin->cur_x_mm;
         float dy_c    = ty - kin->cur_y_mm;
         float dist_mm = sqrtf(dx_c * dx_c + dy_c * dy_c);
@@ -668,44 +612,6 @@ void MotionTraj_DemoLatchAbort(uint32_t now)
     }
 }
 
-void MotionTraj_DemoSafetyCheck(uint32_t now)
-{
-    if (s_demo.state == DEMO_IDLE)
-    {
-        return;
-    }
-
-    uint8_t lim_x = BspInput_IsLimitXTriggered();
-    uint8_t lim_y = BspInput_IsLimitYTriggered();
-
-    if ((s_demo.state == DEMO_TO_CENTER) || (s_demo.state == DEMO_CENTER_SETTLE))
-    {
-        uint8_t hit_x = ((lim_x != 0U) &&
-                         ((s_demo.center_target_x_mm - s_demo.center_start_x_mm) < -0.5f)) ? 1U : 0U;
-        uint8_t hit_y = ((lim_y != 0U) &&
-                         ((s_demo.center_target_y_mm - s_demo.center_start_y_mm) < -0.5f)) ? 1U : 0U;
-        if ((hit_x != 0U) || (hit_y != 0U))
-        {
-            HookEstopAll();
-            CoreXYKin_ScheduleReanchorAfterEstop(now);
-            s_demo.state = DEMO_IDLE;
-            HookNotifyEvent("LIMIT_HIT", (hit_x && hit_y) ? "XY" : (hit_x ? "X" : "Y"));
-            HookNotifyUrgent();
-        }
-    }
-    else if ((lim_x != 0U) || (lim_y != 0U))
-    {
-        CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-        kin->cur_x_mm = s_demo.origin_x_mm + s_demo.cur_dx_turns * COREXY_BELT_MM_PER_REV;
-        kin->cur_y_mm = s_demo.origin_y_mm - s_demo.cur_dy_turns * COREXY_BELT_MM_PER_REV;
-        HookEstopAll();
-        CoreXYKin_ScheduleReanchorAfterEstop(now);
-        s_demo.state = DEMO_IDLE;
-        HookNotifyEvent("LIMIT_HIT", (lim_x && lim_y) ? "XY" : (lim_x ? "X" : "Y"));
-        HookNotifyUrgent();
-    }
-}
-
 void MotionTraj_DemoUpdate(uint32_t now)
 {
     if (s_demo.state == DEMO_IDLE)
@@ -770,15 +676,6 @@ void MotionTraj_DemoUpdate(uint32_t now)
         s_demo.ramp_elapsed_ms += dt_ms;
         if (s_demo.ramp_elapsed_ms >= 120U)
         {
-            uint8_t lim_x = BspInput_IsLimitXTriggered();
-            uint8_t lim_y = BspInput_IsLimitYTriggered();
-            if ((lim_x != 0U) || (lim_y != 0U))
-            {
-                s_demo.state = DEMO_IDLE;
-                HookNotifyEvent("HOME_FAIL", (lim_x != 0U) ? "X_STUCK" : "Y_STUCK");
-                HookNotifyUrgent();
-                return;
-            }
             s_demo.origin_x_mm     = kin->cur_x_mm;
             s_demo.origin_y_mm     = kin->cur_y_mm;
             s_demo.theta_rad       = 0.0f;
@@ -878,7 +775,16 @@ void MotionTraj_DemoUpdate(uint32_t now)
     kin->cur_y_mm   = s_demo.origin_y_mm - dy * COREXY_BELT_MM_PER_REV;
 
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_x_mm > COREXY_MAX_X_MM)
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm < 0.0f))
+    {
+        kin->cur_x_mm          = 0.0f;
+        s_demo.last_step_dt_ms = 0U;
+        HookEstopAll();
+        HookNotifyEvent("SOFT_LIMIT", "X_MIN");
+        HookNotifyUrgent();
+        return;
+    }
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm > COREXY_MAX_X_MM))
     {
         kin->cur_x_mm          = COREXY_MAX_X_MM;
         s_demo.last_step_dt_ms = 0U;
@@ -887,7 +793,16 @@ void MotionTraj_DemoUpdate(uint32_t now)
         HookNotifyUrgent();
         return;
     }
-    if (kin->cur_y_mm > COREXY_MAX_Y_MM)
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm < 0.0f))
+    {
+        kin->cur_y_mm          = 0.0f;
+        s_demo.last_step_dt_ms = 0U;
+        HookEstopAll();
+        HookNotifyEvent("SOFT_LIMIT", "Y_MIN");
+        HookNotifyUrgent();
+        return;
+    }
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm > COREXY_MAX_Y_MM))
     {
         kin->cur_y_mm          = COREXY_MAX_Y_MM;
         s_demo.last_step_dt_ms = 0U;

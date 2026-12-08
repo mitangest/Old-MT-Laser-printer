@@ -6,9 +6,9 @@
 
 ## 1. 项目概览与演进基线
 
-**MT Laser printer** 是一套运行在 **STM32F407VGT6 (168 MHz, LQFP100)** 上的 **CoreXY + Z 轴丝杆三电机闭环运动控制固件**（无屏、无实体按键、纯上位机控制架构，内置支持远程串口 OTA 的独立 Bootloader）。
+**MT Laser printer** 是一套运行在 **STM32F407VGT6 (168 MHz, LQFP100)** 上的 **CoreXY + Z 轴丝杆三电机闭环运动控制固件**（无屏、无实体按键、无限位开关、纯上位机控制架构，内置支持远程串口 OTA 的独立 Bootloader）。
 
-系统通过三路独立全双工硬件串口驱动三台张大头 Emm42 / X42 闭环步进电机，配合 X/Y 常闭断线安全限位开关以及 **ESP32 上位机通信链路**（`USART2`），实现统一的运动控制、实时状态遥测与远程固件 OTA 升级。
+系统通过三路独立全双工硬件串口驱动三台张大头 Emm42 / X42 闭环步进电机，配合 **ESP32 上位机通信链路**（`USART2`），实现软件原点标定、双向软限位运动控制、实时状态遥测与远程固件 OTA 升级。
 
 ### 1.1 平台与工具链基线
 
@@ -26,8 +26,8 @@
 
 1. **模块化重构与调度器引入**：将单文件运动控制拆分为 `BSP` / `Components` / `App` 三层，建立统一运动状态机仲裁器与协作式任务调度器。
 2. **四路硬件串口与 8 路 DMA 升级**：三路电机与 ESP32 链路全部使用硬件串口全双工 Circular RX + 队列式 TX DMA，并补齐急停插队、失败原样重试与异常自愈机制。
-3. **移除 OLED 与实体按键，转向纯上位机 + OTA 架构**：
-   - 删除 0.96 寸 SSD1306 OLED（释放 `I2C1` 的 `PB8`/`PB9`）与全部 6 路实体按键（释放 `PA5/PA6/PA7/PB0/PB1/PC5`），累计释放 20 根备用 GPIO。
+3. **移除 OLED、实体按键与硬件限位开关，转向纯上位机 + OTA 架构**：
+   - 删除 0.96 寸 SSD1306 OLED（释放 `I2C1` 的 `PB8`/`PB9`）、全部 6 路实体按键（释放 `PA5/PA6/PA7/PB0/PB1/PC5`）以及 X/Y 硬件限位开关与 `TIM6`（释放 `PC4`/`PE2`），累计释放 22 根备用 GPIO；改由上位机执行 `XY_ZERO` / `SET_ZERO` 标定软件原点并激活 `[0..280] × [0..180] mm` 双向软限位；电机 3（Z 轴）通过 `MOTOR3_DIR_INVERT=1` 对齐物理上下方向。
    - 新增 `Bootloader/` 与 `Shared/` 层，重写 ESP32 双模式通信协议（App 文本帧 `$CMD/$ACK/$NAK/$TEL/$EVT` + Bootloader 二进制分块 OTA 协议，详见 [docs/esp32_stm32_protocol.md](docs/esp32_stm32_protocol.md)）。
 4. **M2/M3 串口硬件同步**：M2 迁移至 `USART3 (PB10/PC11)`，M3 迁移至 `UART5 (PC12/PD2)`，并由本机 STM32CubeMX 重新生成对应外设与 8 路 DMA 初始化代码。
 
@@ -40,7 +40,6 @@
 ```mermaid
 flowchart LR
     subgraph HW["外部硬件"]
-        LIM["X/Y常闭限位 (PC4/PE2)"]
         M1["M1 CoreXY A (USART1)"]
         M2["M2 CoreXY B (USART3)"]
         M3["M3 Z轴丝杆 (UART5)"]
@@ -56,7 +55,6 @@ flowchart LR
     end
 
     subgraph BSP["BSP 板级抽象层"]
-        INPUT["bsp_input (TIM6 1ms限位滤波)"]
         LED["bsp_led (PA15)"]
         UART_BUS["bsp_uart_bus (4路全双工DMA)"]
     end
@@ -67,11 +65,10 @@ flowchart LR
 
     subgraph APP["App 应用层 (0x08010000, Scheduler 5任务)"]
         MGR["motion_manager (统一状态机/单写者)"]
-        SUBM["corexy_kinematics / motion_homing / motion_traj / z_axis_ctrl"]
+        SUBM["corexy_kinematics / motion_traj / z_axis_ctrl"]
         COMM["esp_link (文本指令/OTA切换) + telemetry (节流遥测)"]
     end
 
-    LIM --> INPUT --> MGR
     COMM -- "Motion_DispatchCmd" --> MGR
     MGR <--> SUBM
     MGR -. "MotionEventCb ($EVT)" .-> COMM
@@ -97,19 +94,17 @@ flowchart LR
 | **Shared** | [crc_util.c](Shared/crc_util.c) / [crc_util.h](Shared/crc_util.h) / [ota_proto.h](Shared/ota_proto.h) | CRC16-CCITT-FALSE、IEEE CRC32 与 OTA 二进制分块协议结构体/命令码/错误码定义 |
 | **Bootloader** | [boot_main.c](Bootloader/Src/boot_main.c) / [boot_ota.c](Bootloader/Src/boot_ota.c) / [boot_flash.c](Bootloader/Src/boot_flash.c) / [boot_uart.c](Bootloader/Src/boot_uart.c) | 上电决策（Mailbox / 250 ms 串口 `HELLO` 窗口 / App 校验）、Flash 擦写与元数据提交、OTA 二进制状态机与安全跳转 App |
 | **Core** | [main.c](Core/Src/main.c) / [main.h](Core/Inc/main.h) | 重定位 `SCB->VTOR = APP_FLASH_BASE`、时钟树（HSE 8 MHz → PLL 168 MHz）、外设初始化、调用 `App_Init()` 与 `App_Loop()` |
-| **Core** | [usart.c](Core/Src/usart.c) / [dma.c](Core/Src/dma.c) / [tim.c](Core/Src/tim.c) / [gpio.c](Core/Src/gpio.c) / [stm32f4xx_it.c](Core/Src/stm32f4xx_it.c) | 4 路硬件串口（`USART1/2/3`、`UART5`）、8 路 DMA、1 ms `TIM6`、`LIMIT_X/Y` 与 `LED_G` 初始化及中断向量入口 |
+| **Core** | [usart.c](Core/Src/usart.c) / [dma.c](Core/Src/dma.c) / [gpio.c](Core/Src/gpio.c) / [stm32f4xx_it.c](Core/Src/stm32f4xx_it.c) | 4 路硬件串口（`USART1/2/3`、`UART5`）、8 路 DMA、`LED_G` 初始化及中断向量入口 |
 | **Core** | [emm42_ctrl.h](Core/Inc/emm42_ctrl.h) | 对外兼容门面头文件 |
 | **BSP** | [bsp_uart_bus.c](BSP/bsp_uart_bus.c) / [bsp_uart_bus.h](BSP/bsp_uart_bus.h) | 4 路全双工 DMA 串口总线：Circular RX + IDLE、队列式链式 TX DMA、急停插队 `BspUart_SendUrgent`、失败原样重试、错误统计与安全重装 |
-| **BSP** | [bsp_input.c](BSP/bsp_input.c) / [bsp_input.h](BSP/bsp_input.h) | `TIM6` 1 ms 中断驱动的 X/Y 常闭限位 2 ms 饱和滤波 |
 | **BSP** | [bsp_led.c](BSP/bsp_led.c) / [bsp_led.h](BSP/bsp_led.h) | 板载状态绿灯 `PA15` 初始化、翻转及上电双闪自检 |
 | **Components** | [emm42_proto.c](Components/emm42_proto.c) / [emm42_proto.h](Components/emm42_proto.h) | 张大头 `Emm_V5` / `X42_V2` 串口二进制协议帧打包与期望应答长度表 |
 | **Components** | [emm42_motor.c](Components/emm42_motor.c) / [emm42_motor.h](Components/emm42_motor.h) | 三台电机对象状态机、非阻塞应答流解包、协议自动适配（防单帧毛刺误翻）、细分白名单校验与急停通道封装 |
-| **App/核心** | [app_config.h](App/app_config.h) / [app_types.h](App/app_types.h) | 全部机械标定/DMA 缓冲/定时参数宏；跨模块枚举、`MotionCmd_t` 命令包与 `MotionSnapshot_t` 只读快照 |
+| **App/核心** | [app_config.h](App/app_config.h) / [app_types.h](App/app_types.h) | 全部机械标定（含 `MOTOR3_DIR_INVERT=1`）/DMA 缓冲/定时参数宏；跨模块枚举、`MotionCmd_t` 命令包与 `MotionSnapshot_t` 只读快照 |
 | **App/核心** | [scheduler.c](App/scheduler.c) / [scheduler.h](App/scheduler.h) | 非阻塞协作式时间片调度器，内置 Cortex-M4 DWT `CYCCNT` 微秒级耗时统计 |
-| **App/核心** | [app_main.c](App/app_main.c) / [app_main.h](App/app_main.h) | 顶层依赖注入（运动事件回调直连 `$EVT` 上报）、上电预读配置、启动上电回零与注册 5 项周期任务 |
-| **App/motion** | [motion_manager.c](App/motion/motion_manager.c) / [motion_manager.h](App/motion/motion_manager.h) | 统一运动状态机仲裁器、单写者分发入口 `Motion_DispatchCmd()`、远程长按/摇杆引擎与防撞守护 |
+| **App/核心** | [app_main.c](App/app_main.c) / [app_main.h](App/app_main.h) | 顶层依赖注入（运动事件回调直连 `$EVT` 上报）、上电预读配置与注册 5 项周期任务 |
+| **App/motion** | [motion_manager.c](App/motion/motion_manager.c) / [motion_manager.h](App/motion/motion_manager.h) | 统一运动状态机仲裁器、单写者分发入口 `Motion_DispatchCmd()`、软件原点标定、双向软件限位与远程长按/摇杆引擎 |
 | **App/motion** | [corexy_kinematics.c](App/motion/corexy_kinematics.c) / [corexy_kinematics.h](App/motion/corexy_kinematics.h) | CoreXY 正交脉冲解算、双轴比例限速、编码器零点锚定与急停后延迟重锚定 |
-| **App/motion** | [motion_homing.c](App/motion/motion_homing.c) / [motion_homing.h](App/motion/motion_homing.h) | 15 状态二段式高精度回零状态机（含上电自动连校与后开 24V 自动重连） |
 | **App/motion** | [motion_traj.c](App/motion/motion_traj.c) / [motion_traj.h](App/motion/motion_traj.h) | 50 Hz 余弦 S 曲线定点 `GOTO` 插补与 7 种 2 圈内多图形轨迹演示引擎 |
 | **App/motion** | [z_axis_ctrl.c](App/motion/z_axis_ctrl.c) / [z_axis_ctrl.h](App/motion/z_axis_ctrl.h) | 电机 3（Z 轴丝杆）独立 100 Hz 绝对脉冲角度环控制与 450 ms 看门狗 |
 | **App/comm** | [esp_link.c](App/comm/esp_link.c) / [esp_link.h](App/comm/esp_link.h) | ESP32 文本帧 `$CMD/$ACK/$NAK/$EVT` 解析路由与 `OTA_ENTER` 安全停机切入 Bootloader |
@@ -122,7 +117,7 @@ flowchart LR
 | 序号 | 任务名 | 周期 | 入口函数 | 核心职责 |
 | :---: | :--- | :---: | :--- | :--- |
 | 1 | `rx_poll` | **0 ms**（每轮必跑） | `Task_CommRxPoll` | 零拷贝排空三路电机应答帧 + ESP32 下行指令，触发异常通道 RX DMA 重装 |
-| 2 | `safety` | **1 ms** | `Task_MotionSafety` | 回零状态机推进、长按 / `GOTO` / `DEMO` / 点动限位防撞急停检查、急停重锚定 |
+| 2 | `safety` | **1 ms** | `Task_MotionSafety` | 急停停稳后的编码器重锚定与后台状态守护 |
 | 3 | `motion` | **10 ms** | `Task_MotionControl` | 100 Hz 长按与 360° 摇杆插补、Z 轴 100 Hz 角度环、50 Hz `GOTO` 与多图形插补 |
 | 4 | `keepalive` | **500 ms** | `Task_KeepAlive` | 首次操作前松轴守护 + 未就绪电机 `0x42` 真实细分周期重试 |
 | 5 | `telemetry` | **25 ms** | `Task_Telemetry` | 实时速度估算与 ESP32 异步非阻塞 `$TEL` 遥测上报（内部二次节流 80 / 55 / 25 ms） |
@@ -131,7 +126,7 @@ flowchart LR
 
 ### 2.4 统一运动状态机与单写者仲裁
 
-系统维护 5 个互斥主模式 `MotionMode_t`：`MOTION_MODE_IDLE`、`MOTION_MODE_HOMING`、`MOTION_MODE_JOG`、`MOTION_MODE_GOTO`、`MOTION_MODE_DEMO`（Z 轴丝杆作为独立轴允许并发升降，急停/锁轴全局联动）。
+系统维护 4 个互斥主模式 `MotionMode_t`：`MOTION_MODE_IDLE`、`MOTION_MODE_JOG`、`MOTION_MODE_GOTO`、`MOTION_MODE_DEMO`（Z 轴丝杆作为独立轴允许并发升降，急停/锁轴全局联动）。
 
 - **单写者命令入口**：全部控制命令均封装为 `MotionCmd_t` 并统一调用 `Motion_DispatchCmd(&cmd, now)`，由 `motion_manager` 统一完成模式抢占、安全检查与状态切换。
 - **事件回调与只读快照解耦**：通信层通过 `Motion_GetSnapshot(&snap)` 读取快照，运动层异常/完成等关键事件通过 `MotionEventCb_t` 统一输出 `$EVT,...*CS\r\n` 推送给 ESP32，彻底消除模块间循环依赖。
@@ -141,7 +136,7 @@ flowchart LR
 
 ## 3. 硬件外设、8 路 DMA 与 NVIC 优先级规划
 
-完整物理接线与 20 根空闲备用 IO 清单请直接查阅 [项目信号线引脚IO总表.txt](项目信号线引脚IO总表.txt)。
+完整物理接线与 22 根空闲备用 IO 清单请直接查阅 [项目信号线引脚IO总表.txt](项目信号线引脚IO总表.txt)。
 
 ### 3.1 四路全双工硬件串口与 8 路 DMA 映射
 
@@ -163,13 +158,11 @@ flowchart LR
 | :---: | :--- | :--- |
 | **3** | `USART2`、`DMA1_Stream5/6`（ESP32 通信） | 高频遥测与急停远程下行指令最高通信响应，防突发丢字节 |
 | **4** | `USART1/3`、`UART5`、`DMA1_Stream0/1/3/7`、`DMA2_Stream2/7`（三路电机） | 三台电机同级公平调度，互不抢占 |
-| **5** | `TIM6_DAC_IRQn`（1 ms 周期定时） | X/Y 常闭限位 2 ms 饱和滤波；不抢占串口/DMA 中断 |
 | **15** | `SysTick_IRQn`（1 ms HAL 时基） | 最低优先级，确保 `HAL_GetTick()` 正常递增 |
 
-### 3.3 限位输入与状态灯外设
+### 3.3 状态指示灯外设
 
-- **X/Y 常闭限位（`PC4=LIMIT_X`, `PE2=LIMIT_Y`）**：内部上拉，`TIM6` 1 ms 轮询 + 2 ms 饱和滤波。正常接通 GND 为低电平（允许移动）；撞开开关或断线脱落拉高为高电平（立即急停并单向锁死该方向）。
-- **状态指示灯（`PA15=LED_G`）**：低电平点亮；Bootloader 模式下以特征频率闪烁区分于 App 模式。
+- **状态指示灯（`PA15=LED_G`）**：低电平点亮；Bootloader 模式下以特征频率闪烁区分于 App 模式（原 OLED、实体按键、硬件限位开关及 `TIM6` 均已移除释放）。
 
 ---
 
@@ -179,22 +172,21 @@ flowchart LR
 
 - **传动与细分**：GT2-20 齿同步轮，齿距 2.0 mm → `COREXY_BELT_MM_PER_REV = 40.0 mm/圈`；默认 64 细分（`12800 pulses/rev`），上电及保活期自动发送 `0x42` 读取真实细分（经 `{1, 2, 4, 8, 16, 32, 64, 128, 256}` 白名单校验后生效）。
 - **工作台物理坐标系**：
-  - 原点 `(0.0, 0.0)` 位于**左上角**（`LIMIT_X` 与 `LIMIT_Y` 机械限位交点）。
-  - **X 轴**：向右为 `X+`，软件上限 `COREXY_MAX_X_MM = 280.0 mm`；向左为 `X-`（靠向 `LIMIT_X`）。
-  - **Y 轴**：向下/后为 `Y+`，软件上限 `COREXY_MAX_Y_MM = 180.0 mm`；向上/前为 `Y-`（靠向 `LIMIT_Y`）。
+  - 原点 `(0.0, 0.0)` 位于**左上角软件标定原点**（由上位机通过 `XY_ZERO` / `SET_ZERO=XY` 设定）。
+  - **X 轴**：向右为 `X+`，标定软件原点后软件行程 `[0.0, 280.0 mm]`。
+  - **Y 轴**：向下/后为 `Y+`，标定软件原点后软件行程 `[0.0, 180.0 mm]`。
+  - **Z 轴**：电机 3 配置 `MOTOR3_DIR_INVERT = 1U`，保证 `Z_HOLD=U` 物理上升（`ZT` 增）、`Z_HOLD=D` 物理下降（`ZT` 减）。
 - **CoreXY 正交脉冲映射**（[corexy_kinematics.c](App/motion/corexy_kinematics.c)）：
-  - `target_p1 ∝ (rel_x_mm - rel_y_mm)`，`target_p2 ∝ (rel_x_mm + rel_y_mm)`；
-  - 右 (`+X`)：`M1=+1, M2=+1`；左 (`-X`)：`M1=-1, M2=-1`；下 (`+Y`)：`M1=-1, M2=+1`；上 (`-Y`)：`M1=+1, M2=-1`。
+  - 通过 `COREXY_INVERT_X = 1U`、`COREXY_INVERT_Y = 0U` 统一映射：`eff_x = -rel_x_mm`，`target_p1 ∝ (eff_x - rel_y_mm)`，`target_p2 ∝ (eff_x + rel_y_mm)`；
+  - 右 (`+X`)：`M1=-1, M2=-1`；左 (`-X`)：`M1=+1, M2=+1`；下 (`+Y`)：`M1=-1, M2=+1`；上 (`-Y`)：`M1=+1, M2=-1`。
 - **闭环驱动策略**：
   - 远程长按/摇杆（100 Hz）、`GOTO` 定点（50 Hz 余弦 S 曲线）、多图形演示（50 Hz 流式插补）及 Z 轴丝杆（100 Hz）均使用 **`0xFD` (Emm_V5) / `0xFB` (X42_V2) 绝对位置脉冲模式 (`Mode=0x01`)**，由电机内部磁编码器消除累计误差。
   - 收到连续 `0x00 0xEE`（格式错）应答时，在 `EMM_V5` 与 `X42_V2` 之间自动切换一次协议并重试当前动作。
 
-### 4.2 上电自动回零与多图形演示
+### 4.2 软件原点标定与多图形演示
 
-1. **上电自动回零**：`App_Init()` 后默认启动 `HOMING_BOOT_WAIT`，等待 M1/M2 串口应答就绪后自动执行 **XY 二段式精校**：
-   - `40 RPM` 快找限位 → 初撞停稳 `120 ms` → `30 RPM` 反向回退 `3.2 mm` 释放微动开关（最多重试 3 次，仍未释放则通过 `$EVT` 上报错误）→ `8 RPM` 慢触精校 → 编码器清零置 `(0.0, 0.0)`。
-   - 支持**先插单片机 USB、后开 24V 电机电源**的自动重连补发；任意时刻可通过 ESP32 发送 `HOME=STOP` 或 `ESTOP` 中止。
-2. **多图形演示**：内置 7 种 2 圈内轨迹图形（`0` 圆形、`1` 正三角形、`2` 等腰梯形、`3` 正方形、`4` 菱形、`5` 横八字形、`6` 五角星）。启动前自动校核边界包络（预留 `3.0 mm` 余量），空间不足时先平滑移动至工作台中心 `(140.0, 90.0)` 停稳再起画；停止时平滑复位至起点。
+1. **软件原点与双向软限位**：`App_Init()` 后直接进入 `IDLE` 待机（不自动回零，`ORG=0`），用户可通过上位机自由向任意方向点动至期望原点位置，然后发送 `XY_ZERO`（或 `SET_ZERO=XY`）清零编码器并置 `ORG=1`，激活 `[0.0..280.0] × [0.0..180.0] mm` 双向软限位（贴近边界 6 mm 自动缓触降速）；发送 `SET_ZERO=CLEAR` 可随时解除软限位重新调整。
+2. **多图形演示**：内置 7 种 2 圈内轨迹图形（`0` 圆形、`1` 正三角形、`2` 等腰梯形、`3` 正方形、`4` 菱形、`5` 横八字形、`6` 五角星）。已设软件原点时启动前自动校核 `[0..280] × [0..180]` 包络（预留 `3.0 mm` 余量），空间不足时先平滑移动至中心 `(140.0, 90.0)` 停稳再起画；停止时平滑复位至起点。
 
 ---
 
@@ -208,10 +200,10 @@ flowchart LR
 - **下行指令**：`$CMD,<seq>,<OP>[=<ARGS>]*CS\r\n`（同步返回 `$ACK,<seq>,<OP>[,<DETAIL>]*CS\r\n` 或 `$NAK,<seq>,<OP>,<ERR_CODE>,<REASON>*CS\r\n`），同时兼容无 `seq` 的旧指令格式。
 - **核心指令集**：
   - 系统与链路：`PING`、`VER`、`INFO`、`TEL=ON|OFF|NOW`、`OTA_ENTER[=<baud>]`（自动触发三电机急停、写 RAM Mailbox 并软复位进 Bootloader）。
-  - 运动与控制：`ESTOP`、`EN=1|0|ON|OFF|TOGGLE`、`HOLD=U|D|L|R|UL|UR|DL|DR[,rpm]`、`HOLD=V,ux,uy[,rpm]`、`HOLD=STOP`、`Z_HOLD=...`、`Z_ZERO`、`GOTO=x,y[,rpm]`、`STEP=dx,dy[,rpm]`、`GOTO_ZERO|CENTER|XMAX|YMAX|MAX`、`STOP`、`HOME=X|Y|XY|STOP`、`DEMO=START[,0..6]|STOP`、`SHAPE=0..6`。
+  - 运动与控制：`ESTOP`、`EN=1|0|ON|OFF|TOGGLE`、`HOLD=U|D|L|R|UL|UR|DL|DR[,rpm]`、`HOLD=V,ux,uy[,rpm]`、`HOLD=STOP`、`Z_HOLD=...`、`Z_ZERO`、`XY_ZERO`、`SET_ZERO=XY|X|Y|Z|ALL|CLEAR`、`GOTO=x,y[,rpm]`、`STEP=dx,dy[,rpm]`、`GOTO_ZERO|CENTER|XMAX|YMAX|MAX`、`STOP`、`DEMO=START[,0..6]|STOP`、`SHAPE=0..6`。
 - **上行遥测帧（`$TEL`）**：空闲 80 ms / 运动中 55 ms / 状态突变紧急事件 25 ms 自动节流：
   ```text
-  $TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,LX=0,LY=0,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*27
+  $TEL,X=140.0,Y=90.0,VX=0.0,VY=0.0,SPD=0.0,RPM=0,EN=1,ORG=1,XH=1,YH=1,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*26
   ```
 - **上行事件帧（`$EVT`）**：由运动层回调实时推送启动、回零完成/失败、限位触发、急停及进入 OTA 等异步事件。
 
@@ -267,12 +259,12 @@ flowchart LR
 
 ### 7.2 桌面调试与日常维护注意事项
 
-1. **未接微动开关的脱机上电现象**：由于 `LIMIT_X (PC4)` 与 `LIMIT_Y (PE2)` 为常闭断线安全型并开启内部上拉，**裸板单独上电不接微动开关时，两路限位默认判定为“已触发”**，上电自动回零会在尝试退让 3 次后报错并通过 `$EVT` 通知上位机。脱机调试时可通过 ESP32 下发 `HOME=STOP`，或用杜邦线将 `PC4`/`PE2` 临时短接至 `GND`。
+1. **无限位开关时的操作顺序**：上电默认 `ORG=0`（不自动回零），请先通过上位机点动将机构移至期望左上角后执行 `XY_ZERO` 标定软件原点，激活 `[0..280] × [0..180] mm` 双向软件限位保护；若标定位置有误，执行 `SET_ZERO=CLEAR` 解锁后重新标定。
 2. **旧兼容 API 的坐标符号约定**：兼容接口 `CoreXY_MoveDeltaXY_MM(dx_mm, dy_mm, ...)` 沿用原 Demo 数学坐标系语义，**`dy_mm > 0` 向工作台前方移动（`cur_y_mm -= dy_mm`）**，与工作台坐标向下为 `Y+` 相反。新增业务功能请直接通过 `Motion_DispatchCmd()` 使用 `MOTION_CMD_GOTO_ABS` / `MOTION_CMD_GOTO_REL`。
 3. **串口故障在线排查**：若发现某路电机无响应或 ESP32 偶发丢帧，可在调试器 Live Watch 中直接查看 [bsp_uart_bus.c](BSP/bsp_uart_bus.c) 的 `s_uarts[0..3].diag`（`ore_cnt`、`fe_cnt`、`ne_cnt`、`tx_drop_cnt`、`rearm_cnt`）。
 
 ### 7.3 面向“激光打印平台”的后续扩展建议
 
-- **硬件外设预留**：当前已释放 **20 根空闲备用 GPIO**（`PA5~PA7`、`PB0~PB1`、`PB3~PB5`、`PB8~PB9`、`PB11~PB13`、`PC5~PC7`、`PD0~PD1`、`PD3~PD4`），且 `TIM1`~`TIM5`、`TIM8`~`TIM14` 及 `SPI`/`I2C`/`ADC` 全部空闲，可直接分配硬件定时器 PWM 输出控制激光器功率调制（建议 `5~20 kHz`），并接入激光使能光耦、机箱安全门锁与 Z 轴上下限位开关。
+- **硬件外设预留**：当前已释放 **22 根空闲备用 GPIO**（`PA5~PA7`、`PB0~PB1`、`PB3~PB5`、`PB8~PB9`、`PB11~PB13`、`PC4~PC7`、`PD0~PD1`、`PD3~PD4`、`PE2`），且全部定时器（`TIM1`~`TIM14`）及 `SPI`/`I2C`/`ADC` 全部空闲，可直接分配硬件定时器 PWM 输出控制激光器功率调制（建议 `5~20 kHz`）。
 - **激光安全联锁实现位置**：建议新建 `BSP/bsp_laser_pwm.*` 与 `App/laser/*`，**强制在 1 ms 的 `Task_MotionSafety()`、`MOTION_CMD_ESTOP` 及 `OTA_ENTER` 路径中接入硬件级关光联锁**（触发限位、急停、切入 OTA 或进入 `MOTION_MODE_IDLE` 时必须在 1 ms 内硬关断 PWM 并拉低激光使能）。
 - **运动控制升级路径**：在 `App/motion/` 下可扩展 G-Code 环形指令队列、Bresenham/DDA 直线圆弧插补与同步激光开/关光打点。

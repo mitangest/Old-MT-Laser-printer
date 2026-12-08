@@ -108,16 +108,32 @@ uint8_t CoreXYKin_CheckCoordDispChanged(void)
     return 0U;
 }
 
+static void CalcTargetPulses(float rel_x_mm, float rel_y_mm,
+                             int32_t *out_p1, int32_t *out_p2)
+{
+    /* 依据 COREXY_INVERT_X / COREXY_INVERT_Y 统一映射工作台正交位移到双电机绝对脉冲：
+     * COREXY_INVERT_X=1, COREXY_INVERT_Y=0 时：
+     *   右(+X): M1=-1, M2=-1 | 左(-X): M1=+1, M2=+1
+     *   下(+Y): M1=-1, M2=+1 | 上(-Y): M1=+1, M2=-1
+     */
+    float eff_x = (COREXY_INVERT_X != 0U) ? (-rel_x_mm) : rel_x_mm;
+    float eff_y = (COREXY_INVERT_Y != 0U) ? (-rel_y_mm) : rel_y_mm;
+
+    uint32_t ppr1 = Emm42Motor_GetPulsesPerRev(MOTOR_1);
+    uint32_t ppr2 = Emm42Motor_GetPulsesPerRev(MOTOR_2);
+
+    *out_p1 = CoreXYKin_RoundToInt32(((eff_x - eff_y) / COREXY_BELT_MM_PER_REV) * (float)ppr1);
+    *out_p2 = CoreXYKin_RoundToInt32(((eff_x + eff_y) / COREXY_BELT_MM_PER_REV) * (float)ppr2);
+}
+
 void CoreXYKin_SyncCmdAbsPulsesToCurrent(void)
 {
     float rel_x_mm = s_kin.cur_x_mm - s_kin.abs_anchor_x_mm;
     float rel_y_mm = s_kin.cur_y_mm - s_kin.abs_anchor_y_mm;
 
-    uint32_t ppr1 = Emm42Motor_GetPulsesPerRev(MOTOR_1);
-    uint32_t ppr2 = Emm42Motor_GetPulsesPerRev(MOTOR_2);
-
-    s_kin.last_cmd_abs_p[MOTOR_1] = CoreXYKin_RoundToInt32(((rel_x_mm - rel_y_mm) / COREXY_BELT_MM_PER_REV) * (float)ppr1);
-    s_kin.last_cmd_abs_p[MOTOR_2] = CoreXYKin_RoundToInt32(((rel_x_mm + rel_y_mm) / COREXY_BELT_MM_PER_REV) * (float)ppr2);
+    CalcTargetPulses(rel_x_mm, rel_y_mm,
+                     &s_kin.last_cmd_abs_p[MOTOR_1],
+                     &s_kin.last_cmd_abs_p[MOTOR_2]);
 }
 
 void CoreXYKin_SyncZeroAnchorHere(void)
@@ -165,15 +181,9 @@ HAL_StatusTypeDef CoreXYKin_MoveToAbsCurrentMM(uint16_t rpm, uint8_t acc, uint8_
     float rel_x_mm = s_kin.cur_x_mm - s_kin.abs_anchor_x_mm;
     float rel_y_mm = s_kin.cur_y_mm - s_kin.abs_anchor_y_mm;
 
-    uint32_t ppr1 = Emm42Motor_GetPulsesPerRev(MOTOR_1);
-    uint32_t ppr2 = Emm42Motor_GetPulsesPerRev(MOTOR_2);
-
-    /* 已标定正交 CoreXY 磁编码器绝对脉冲映射：
-     * 右(+X): M1=+1, M2=+1 | 左(-X): M1=-1, M2=-1
-     * 下(+Y): M1=-1, M2=+1 | 上(-Y): M1=+1, M2=-1
-     */
-    int32_t target_p1 = CoreXYKin_RoundToInt32(((rel_x_mm - rel_y_mm) / COREXY_BELT_MM_PER_REV) * (float)ppr1);
-    int32_t target_p2 = CoreXYKin_RoundToInt32(((rel_x_mm + rel_y_mm) / COREXY_BELT_MM_PER_REV) * (float)ppr2);
+    int32_t target_p1 = 0;
+    int32_t target_p2 = 0;
+    CalcTargetPulses(rel_x_mm, rel_y_mm, &target_p1, &target_p2);
 
     int32_t  dp1     = target_p1 - s_kin.last_cmd_abs_p[MOTOR_1];
     int32_t  dp2     = target_p2 - s_kin.last_cmd_abs_p[MOTOR_2];

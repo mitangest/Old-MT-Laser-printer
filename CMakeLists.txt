@@ -44,7 +44,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # 板级驱动层 (BSP)
     BSP/bsp_led.c
     BSP/bsp_uart_bus.c
-    BSP/bsp_input.c
 
     # 器件驱动层 (Components)
     Components/emm42_proto.c
@@ -53,7 +52,6 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     # 运动控制与状态机层 (App/motion)
     App/motion/corexy_kinematics.c
     App/motion/z_axis_ctrl.c
-    App/motion/motion_homing.c
     App/motion/motion_traj.c
     App/motion/motion_manager.c
 

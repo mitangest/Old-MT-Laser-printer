@@ -2,7 +2,7 @@
 
 基于 **STM32F407VGT6**（ARM Cortex-M4 @ 168 MHz，1024 KB Flash / 192 KB RAM）的 **CoreXY + Z 轴丝杆三电机闭环运动控制固件**，面向激光打印平台运动控制系统设计。
 
-系统通过 4 路全双工硬件串口 DMA 独立驱动三台张大头闭环步进电机（Emm42 / X42）并与 ESP32-B 无线桥接板通信，配备常闭断线安全限位开关，全面通过 ESP32 / RDK X5 上位机与无线 PS2 手柄协同控制，并内置 **48 KB STM32 Bootloader** 支持通过 ESP32 串口进行远程 OTA 固件升级。
+系统通过 4 路全双工硬件串口 DMA 独立驱动三台张大头闭环步进电机（Emm42 / X42）并与 ESP32 通信（无屏幕、无实体按键、无限位开关纯上位机架构），通过软件原点标定与双向软件限位保护实现安全运动控制，并内置 **48 KB STM32 Bootloader** 支持通过 ESP32 串口进行远程 OTA 固件升级。
 
 ---
 
@@ -17,14 +17,14 @@
   - 支持急停命令高优先级插队（`BspUart_SendUrgent` 清空待发队列立即触发 DMA）、TX DMA 失败原样重试、以及串口 ORE/FE/NE 硬件错误后的主循环安全重装。
 - **双模式 ESP32 ↔ STM32 通信协议**：
   - 正常运行期采用规范文本协议（`$CMD/<seq>`、`$ACK`、`$NAK`、`$TEL`、`$EVT` + XOR 校验）；下发 `OTA_ENTER` 后安全急停软复位切入 Bootloader 二进制分片协议（`0xAA 0x55` + CRC16-CCITT + 全镜像 CRC32）。详见 [docs/esp32_stm32_protocol.md](docs/esp32_stm32_protocol.md)。
-- **三层解耦无屏无按键纯上位机架构**：
+- **三层解耦无屏无按键无限位纯上位机架构**：
   - 清晰划分为 `Shared`（分区/CRC/OTA 协议定义）、`Bootloader`（独立引导固件）、`BSP`（板级驱动）、`Components`（电机器件协议）、`App`（运动状态机、轨迹插补、通信遥测与 5 路调度器）。
-  - 已移除 0.96 寸 OLED 与实体按键代码，全部控制与状态反馈统一收敛至 `USART2`（ESP32 链路），大幅释放备用 GPIO。
-- **高精度闭环运动与多重安全保护**：
-  - **磁编码器绝对脉冲环**：支持 `Emm_V5 (0xFD)` / `X42_V2 (0xFB)` 协议自动适配与上电 `0x42` 真实细分读取（2 的幂次白名单校验）。
-  - **二段式限位精校回零**：40 RPM 快找限位 → 回退 3.2 mm 释放微动开关 → 8 RPM 慢速精触 → 编码器清零置 `(0.0, 0.0)`；支持“先上单片机 USB、后开 24V 动力电”自动重连。
-  - **丰富的运动模式**：100 Hz 八向长按与 360° 摇杆向量移动（距边界 6 mm 自动缓触降速）、50 Hz 余弦 S 曲线定点 `GOTO` / 相对 `STEP`、7 种 2 圈内轨迹图形演示（自动边界检查与居中）、Z 轴 100 Hz 丝杆控制。
-  - **安全联锁**：X/Y 常闭（NC）断线安全型限位（`TIM6` 1 ms 采样 / 2 ms 滤波 + 1 ms 高频防撞守护）、远程长按 450 ms 看门狗超时防飞车、冷启动异常自动复位保护。
+  - 已移除 0.96 寸 OLED、实体按键与 X/Y 硬件限位开关及 `TIM6`，全部控制与状态反馈统一收敛至 `USART2`（ESP32 链路），累计释放 22 根备用 GPIO。
+- **高精度闭环运动与软件安全保护**：
+  - **磁编码器绝对脉冲环**：支持 `Emm_V5 (0xFD)` / `X42_V2 (0xFB)` 协议自动适配与上电 `0x42` 真实细分读取（2 的幂次白名单校验）；电机 3（Z 轴）已通过 `MOTOR3_DIR_INVERT=1` 对齐物理上下方向。
+  - **软件原点标定与双向软件限位**：上电直接进入 `IDLE` 待机，可自由点动至目标工作原点后发 `XY_ZERO` / `SET_ZERO=XY` 设零并激活 `[0..280] × [0..180] mm` 双向软件限位（靠近边界 6 mm 自动缓触降速）；发 `SET_ZERO=CLEAR` 可随时解锁重设。
+  - **丰富的运动模式**：100 Hz 八向长按与 360° 摇杆向量移动、50 Hz 余弦 S 曲线定点 `GOTO` / 相对 `STEP`、7 种 2 圈内轨迹图形演示（标定原点后自动边界检查与居中）、Z 轴 100 Hz 丝杆控制。
+  - **链路安全联锁**：远程长按 450 ms 看门狗超时防飞车、急停高优先级 TX DMA 插队、冷启动异常自动复位保护。
 
 ---
 
@@ -44,9 +44,9 @@ MT-Laser-printer/
 │   ├── app_types.h             # 跨模块共享枚举、统一运动命令与只读状态快照
 │   ├── app_main.c / .h         # 应用顶层装配、依赖注入与 5 路周期任务注册
 │   ├── scheduler.c / .h        # 非阻塞协作式时间片调度器（含 DWT 微秒耗时观测）
-│   ├── motion/                 # 运动控制引擎 (motion_manager/corexy_kinematics/homing/traj/z_axis)
+│   ├── motion/                 # 运动控制引擎 (motion_manager/corexy_kinematics/traj/z_axis)
 │   └── comm/                   # ESP32 文本协议收发、ACK/NAK/EVT、OTA 入口与遥测上报
-├── BSP/                        # 板级硬件抽象层 (bsp_uart_bus / bsp_input / bsp_led)
+├── BSP/                        # 板级硬件抽象层 (bsp_uart_bus / bsp_led)
 ├── Components/                 # 张大头 Emm_V5 / X42_V2 闭环电机协议与对象驱动
 ├── Core/                       # STM32CubeMX 生成的时钟、外设初始化与中断入口
 ├── Drivers/                    # STM32F4xx HAL 库与 CMSIS
@@ -70,9 +70,8 @@ MT-Laser-printer/
 | **电机 2（CoreXY B）** | `PB10` (TX), `PC11` (RX) | `USART3` (AF7) | 115200 8N1；RX `DMA1_S1_C4` (Circ 128B) / TX `DMA1_S3_C4` (Norm 128B 队列) |
 | **电机 3（Z 轴丝杆）** | `PC12` (TX), `PD2` (RX) | `UART5` (AF8) | 115200 8N1；RX `DMA1_S0_C4` (Circ 128B) / TX `DMA1_S7_C4` (Norm 128B 队列) |
 | **ESP32-B 无线桥接 / OTA** | `PD5` (TX), `PD6` (RX) | `USART2` (AF7) | 115200 8N1（OTA 可提速至 921600）；RX `DMA1_S5_C4` (Circ 512B) / TX `DMA1_S6_C4` (Norm 512B) |
-| **X / Y 限位开关** | `PC4` (`LIMIT_X`), `PE2` (`LIMIT_Y`) | GPIO 上拉输入 + `TIM6` | **常闭 (NC) 断线安全型**：低电平正常，高电平（撞开或断线）立即急停 |
 | **状态灯 & 调试口** | `PA15` (`LED_G`), `PA13` (`SWDIO`), `PA14` (`SWCLK`), `PH0/PH1` (8MHz HSE) | GPIO / SWD / RCC | App 上电双闪；Bootloader 待机 5 Hz / 写片 12.5 Hz 闪烁 |
-| **空闲备用 IO** | `PA5~PA7`, `PB0~PB1`, `PB3~PB5`, `PB8~PB9`, `PB11~PB13`, `PC5~PC7`, `PD0~PD1`, `PD3~PD4` | 未占用（共 20 根） | 预留用于激光 PWM 调功、安全门锁、Z 轴上下限位等扩展 |
+| **空闲备用 IO** | `PA5~PA7`, `PB0~PB1`, `PB3~PB5`, `PB8~PB9`, `PB11~PB13`, `PC4~PC7`, `PD0~PD1`, `PD3~PD4`, `PE2` | 未占用（共 22 根） | 预留用于激光 PWM 调功、安全联锁等扩展（原 OLED、按键与限位引脚均已释放） |
 
 ---
 
@@ -132,9 +131,9 @@ cube-cmake --build --preset Release
 完整协议规范、测试向量、结构体定义与 OTA 升级时序请查阅 **[docs/esp32_stm32_protocol.md](docs/esp32_stm32_protocol.md)**：
 
 - **正常运行期（文本模式 `$PAYLOAD*CS\r\n`）**：
-  - 上行遥测：`$TEL,X=140.0,Y=90.0,...,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*27\r\n`
+  - 上行遥测：`$TEL,X=140.0,Y=90.0,...,STATE=IDLE,SHAPE=0,ZT=0.0,ZS=IDLE*26\r\n`
   - 命令应答与事件：`$ACK,<seq>,<OP>[,<extra>]*CS` / `$NAK,<seq>,<OP>,<err>,<reason>*CS` / `$EVT,<code>,<detail>*CS`
-  - 下行控制：`PING`、`INFO`、`VER`、`TEL=ON|OFF|NOW`、`OTA_ENTER[=baud]`、`ESTOP`、`STOP`、`EN=...`、`HOLD=...`、`Z_HOLD=...`、`GOTO=...`、`STEP=...`、`HOME=...`、`DEMO=...`、`SHAPE=...`
+  - 下行控制：`PING`、`INFO`、`VER`、`TEL=ON|OFF|NOW`、`OTA_ENTER[=baud]`、`ESTOP`、`STOP`、`EN=...`、`HOLD=...`、`Z_HOLD=...`、`Z_ZERO`、`XY_ZERO`、`SET_ZERO=...`、`GOTO=...`、`STEP=...`、`DEMO=...`、`SHAPE=...`
 - **固件升级期（Bootloader 二进制分片模式 `0xAA 0x55 ... CRC16`）**：
   - `OTA_CMD_HELLO` → 可选 `OTA_CMD_SET_BAUD` → `OTA_CMD_BEGIN`（按需擦除）→ `OTA_CMD_DATA`（512 B 停等幂等写片）→ `OTA_CMD_VERIFY`（向量表 + 全镜像 CRC32）→ `OTA_CMD_REBOOT`。
 

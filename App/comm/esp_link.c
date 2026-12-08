@@ -253,7 +253,7 @@ static void Cmd_Info(uint32_t seq, const char *arg, uint32_t now)
     (void)now;
     char extra[160];
     (void)snprintf(extra, sizeof(extra),
-                   "HW=STM32F407VG,FW=%s,PROTO=%u,BL=1,MAX_X=%.1f,MAX_Y=%.1f,APP_ADDR=0x%08lX",
+                   "HW=STM32F407VG,FW=%s,PROTO=%u,BL=1,LIM=0,MAX_X=%.1f,MAX_Y=%.1f,APP_ADDR=0x%08lX",
                    APP_FW_VERSION_STR,
                    (unsigned)ESP_TEXT_PROTO_VER,
                    (double)COREXY_MAX_X_MM,
@@ -629,36 +629,58 @@ static void Cmd_StepRel(uint32_t seq, const char *arg, uint32_t now)
     ReplyMotionStatus(seq, "STEP", st);
 }
 
-static void Cmd_Home(uint32_t seq, const char *arg, uint32_t now)
+static void Cmd_XyZero(uint32_t seq, const char *arg, uint32_t now)
+{
+    (void)arg;
+    MotionCmd_t cmd = {
+        .type     = MOTION_CMD_SET_ZERO,
+        .param_u8 = (uint8_t)ZERO_MODE_XY
+    };
+    HAL_StatusTypeDef st = DispatchMotion(&cmd, now);
+    ReplyMotionStatus(seq, "XY_ZERO", st);
+}
+
+static void Cmd_SetZero(uint32_t seq, const char *arg, uint32_t now)
 {
     MotionCmd_t cmd = {0};
-    if (strcmp(arg, "STOP") == 0)
+    if (strcmp(arg, "Z") == 0)
     {
-        cmd.type = MOTION_CMD_HOME_ABORT;
+        cmd.type = MOTION_CMD_Z_ZERO;
+        HAL_StatusTypeDef st = DispatchMotion(&cmd, now);
+        if (st == HAL_OK)
+        {
+            EspLink_SendAck(seq, "SET_ZERO", "MODE=Z");
+        }
+        else
+        {
+            ReplyMotionStatus(seq, "SET_ZERO", st);
+        }
+        return;
     }
-    else if (strcmp(arg, "X") == 0)
-    {
-        cmd.type     = MOTION_CMD_HOME_START;
-        cmd.param_u8 = 0U;
-    }
-    else if (strcmp(arg, "Y") == 0)
-    {
-        cmd.type     = MOTION_CMD_HOME_START;
-        cmd.param_u8 = 1U;
-    }
-    else if (strcmp(arg, "XY") == 0)
-    {
-        cmd.type     = MOTION_CMD_HOME_START;
-        cmd.param_u8 = 2U;
-    }
+
+    cmd.type = MOTION_CMD_SET_ZERO;
+    if (strcmp(arg, "X") == 0)          cmd.param_u8 = (uint8_t)ZERO_MODE_X;
+    else if (strcmp(arg, "Y") == 0)     cmd.param_u8 = (uint8_t)ZERO_MODE_Y;
+    else if (strcmp(arg, "XY") == 0)    cmd.param_u8 = (uint8_t)ZERO_MODE_XY;
+    else if (strcmp(arg, "ALL") == 0)   cmd.param_u8 = (uint8_t)ZERO_MODE_ALL;
+    else if (strcmp(arg, "CLEAR") == 0) cmd.param_u8 = (uint8_t)ZERO_MODE_CLEAR;
     else
     {
-        EspLink_SendNak(seq, "HOME", ESP_ERR_BAD_ARG, "EXPECT_X_Y_XY_STOP");
+        EspLink_SendNak(seq, "SET_ZERO", ESP_ERR_BAD_ARG, "EXPECT_XY_X_Y_Z_ALL_CLEAR");
         return;
     }
 
     HAL_StatusTypeDef st = DispatchMotion(&cmd, now);
-    ReplyMotionStatus(seq, "HOME", st);
+    if (st == HAL_OK)
+    {
+        char extra[24];
+        (void)snprintf(extra, sizeof(extra), "MODE=%s", arg);
+        EspLink_SendAck(seq, "SET_ZERO", extra);
+    }
+    else
+    {
+        ReplyMotionStatus(seq, "SET_ZERO", st);
+    }
 }
 
 static void Cmd_Demo(uint32_t seq, const char *arg, uint32_t now)
@@ -745,7 +767,9 @@ static const EspCmdRoute_t s_cmd_routes[] = {
     { "Z_HOLD=",     "Z_HOLD",      0U, Cmd_ZHold         },
     { "Z_ZERO",      "Z_ZERO",      1U, Cmd_ZZero         },
 
-    /* 定点、回零与图形演示 */
+    /* 定点、软件设零与图形演示 */
+    { "XY_ZERO",     "XY_ZERO",     1U, Cmd_XyZero        },
+    { "SET_ZERO=",   "SET_ZERO",    0U, Cmd_SetZero       },
     { "GOTO_ZERO",   "GOTO_ZERO",   1U, Cmd_GotoZero      },
     { "GOTO_CENTER", "GOTO_CENTER", 1U, Cmd_GotoCenter    },
     { "GOTO_XMAX",   "GOTO_XMAX",   1U, Cmd_GotoXMax      },
@@ -753,7 +777,6 @@ static const EspCmdRoute_t s_cmd_routes[] = {
     { "GOTO_MAX",    "GOTO_MAX",    1U, Cmd_GotoMax       },
     { "GOTO=",       "GOTO",        0U, Cmd_GotoAbs       },
     { "STEP=",       "STEP",        0U, Cmd_StepRel       },
-    { "HOME=",       "HOME",        0U, Cmd_Home          },
     { "DEMO=",       "DEMO",        0U, Cmd_Demo          },
     { "SHAPE=",      "SHAPE",       0U, Cmd_Shape         }
 };

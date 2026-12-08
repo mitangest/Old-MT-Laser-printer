@@ -7,12 +7,10 @@
 
 #include "motion_manager.h"
 #include "app_config.h"
-#include "bsp_input.h"
 #include "bsp_uart_bus.h"
 #include "corexy_kinematics.h"
 #include "emm42_ctrl.h"
 #include "emm42_motor.h"
-#include "motion_homing.h"
 #include "motion_traj.h"
 #include "z_axis_ctrl.h"
 #include <math.h>
@@ -27,7 +25,7 @@ typedef struct
     uint8_t        user_touched_enable;
     DemoShape_t    selected_shape;
 
-    /* 本地按键 / 摇杆 360° 向量长按状态 */
+    /* 远程八向 / 摇杆 360° 向量长按状态 */
     CoordHoldDir_t hold_dir;
     uint8_t        coord_wait_release;
     uint8_t        hold_sent_any_step;
@@ -47,15 +45,6 @@ typedef struct
 
     /* 实时转速估算（用于遥测上报） */
     uint16_t       rt_rpm;
-
-    /* 单次点动防撞保护计时器 */
-    uint32_t       neg_x_jog_guard_until_ms;
-    uint32_t       pos_y_jog_guard_until_ms;
-    uint32_t       pos_x_jog_guard_until_ms;
-    uint32_t       neg_y_jog_guard_until_ms;
-    uint32_t       jog_start_ms;
-    uint32_t       jog_expected_ms;
-    float          jog_delta_mm;
 
     /* 保活与配置重试计时器 */
     uint32_t       last_guard_tick;
@@ -82,21 +71,7 @@ static void HookNotifyUrgent(void)
     }
 }
 
-static void Bridge_SetWaitRelease(void)
-{
-    s_mgr.coord_wait_release = 1U;
-}
-
 /* ======================== 内部状态清理与坐标锁存 ======================== */
-
-static void ClearJogGuards(void)
-{
-    s_mgr.neg_x_jog_guard_until_ms = 0U;
-    s_mgr.pos_y_jog_guard_until_ms = 0U;
-    s_mgr.pos_x_jog_guard_until_ms = 0U;
-    s_mgr.neg_y_jog_guard_until_ms = 0U;
-    s_mgr.jog_expected_ms          = 0U;
-}
 
 static void ResetHoldMotionState(uint8_t clear_remote)
 {
@@ -170,11 +145,6 @@ static void EnsureCoreXYEnabledAndAnchored(void)
 
 /* ======================== 下属子模块回调桥接 ======================== */
 
-static void Bridge_SetAllEnable(uint8_t en)
-{
-    Emm42_SetAllEnable(en);
-}
-
 static void Bridge_EstopAll(void)
 {
     Emm42_EmergencyStopAll();
@@ -183,6 +153,16 @@ static void Bridge_EstopAll(void)
 static void Bridge_UpdateRtRpm(uint16_t rpm)
 {
     s_mgr.rt_rpm = rpm;
+}
+
+static void NotifySoftLimitEvent(uint8_t x_min, uint8_t y_min, uint8_t x_max, uint8_t y_max)
+{
+    if ((x_min != 0U) && (y_min != 0U))      HookNotifyEvent("SOFT_LIMIT", "XY_MIN");
+    else if ((x_max != 0U) && (y_max != 0U)) HookNotifyEvent("SOFT_LIMIT", "XY_MAX");
+    else if (x_min != 0U)                    HookNotifyEvent("SOFT_LIMIT", "X_MIN");
+    else if (y_min != 0U)                    HookNotifyEvent("SOFT_LIMIT", "Y_MIN");
+    else if (x_max != 0U)                    HookNotifyEvent("SOFT_LIMIT", "X_MAX");
+    else if (y_max != 0U)                    HookNotifyEvent("SOFT_LIMIT", "Y_MAX");
 }
 
 /* ======================== CoordHold 长按与 360° 摇杆引擎 ======================== */
@@ -195,18 +175,19 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
     if (base_rpm > CIRCLE_MAX_RPM) base_rpm = CIRCLE_MAX_RPM;
     uint16_t cur_rpm = base_rpm;
 
-    /* 靠近已标定零点前 6.0 mm 内自动线性平滑降速至 8 RPM 缓触，支持任意角度斜向接近 */
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
+    /* 已标定软件原点后，靠近 0.0 mm 下限或 MAX 上限前 6.0 mm 内自动线性平滑降速 */
     if ((s_mgr.hold_ux < -0.05f) && (kin->x_homed_ok != 0U) && (kin->cur_x_mm < COORD_SLOW_ZONE_MM))
     {
         uint16_t lim_rpm = cur_rpm;
         if (kin->cur_x_mm <= 0.8f)
         {
-            lim_rpm = HOMING_SLOW_RPM;
+            lim_rpm = COORD_SLOW_MIN_RPM;
         }
-        else if (base_rpm > HOMING_SLOW_RPM)
+        else if (base_rpm > COORD_SLOW_MIN_RPM)
         {
             float ratio = (kin->cur_x_mm - 0.8f) / (COORD_SLOW_ZONE_MM - 0.8f);
-            lim_rpm     = (uint16_t)((float)HOMING_SLOW_RPM + ratio * (float)(base_rpm - HOMING_SLOW_RPM) + 0.5f);
+            lim_rpm     = (uint16_t)((float)COORD_SLOW_MIN_RPM + ratio * (float)(base_rpm - COORD_SLOW_MIN_RPM) + 0.5f);
         }
         if (lim_rpm < cur_rpm) cur_rpm = lim_rpm;
     }
@@ -216,18 +197,17 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
         uint16_t lim_rpm = cur_rpm;
         if (kin->cur_y_mm <= 0.8f)
         {
-            lim_rpm = HOMING_SLOW_RPM;
+            lim_rpm = COORD_SLOW_MIN_RPM;
         }
-        else if (base_rpm > HOMING_SLOW_RPM)
+        else if (base_rpm > COORD_SLOW_MIN_RPM)
         {
             float ratio = (kin->cur_y_mm - 0.8f) / (COORD_SLOW_ZONE_MM - 0.8f);
-            lim_rpm     = (uint16_t)((float)HOMING_SLOW_RPM + ratio * (float)(base_rpm - HOMING_SLOW_RPM) + 0.5f);
+            lim_rpm     = (uint16_t)((float)COORD_SLOW_MIN_RPM + ratio * (float)(base_rpm - COORD_SLOW_MIN_RPM) + 0.5f);
         }
         if (lim_rpm < cur_rpm) cur_rpm = lim_rpm;
     }
 
-#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if ((s_mgr.hold_ux > 0.05f) && ((COREXY_MAX_X_MM - kin->cur_x_mm) < COORD_SLOW_ZONE_MM))
+    if ((s_mgr.hold_ux > 0.05f) && (kin->x_homed_ok != 0U) && ((COREXY_MAX_X_MM - kin->cur_x_mm) < COORD_SLOW_ZONE_MM))
     {
         float rem        = COREXY_MAX_X_MM - kin->cur_x_mm;
         uint16_t lim_rpm = cur_rpm;
@@ -243,7 +223,7 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
         if (lim_rpm < cur_rpm) cur_rpm = lim_rpm;
     }
 
-    if ((s_mgr.hold_uy > 0.05f) && ((COREXY_MAX_Y_MM - kin->cur_y_mm) < COORD_SLOW_ZONE_MM))
+    if ((s_mgr.hold_uy > 0.05f) && (kin->y_homed_ok != 0U) && ((COREXY_MAX_Y_MM - kin->cur_y_mm) < COORD_SLOW_ZONE_MM))
     {
         float rem        = COREXY_MAX_Y_MM - kin->cur_y_mm;
         uint16_t lim_rpm = cur_rpm;
@@ -267,34 +247,70 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
     float dy_mm   = step_mm * s_mgr.hold_uy;
 
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    uint8_t clamp_x = 0U;
-    uint8_t clamp_y = 0U;
-    if (dx_mm > 0.0f)
+    uint8_t clamp_x_min = 0U;
+    uint8_t clamp_y_min = 0U;
+    uint8_t clamp_x_max = 0U;
+    uint8_t clamp_y_max = 0U;
+
+    if (kin->x_homed_ok != 0U)
     {
-        float rem_x = COREXY_MAX_X_MM - kin->cur_x_mm;
-        if (rem_x <= 0.005f)
+        if (dx_mm < 0.0f)
         {
-            kin->cur_x_mm = COREXY_MAX_X_MM;
-            dx_mm         = 0.0f;
-            clamp_x       = 1U;
+            if (kin->cur_x_mm <= 0.005f)
+            {
+                kin->cur_x_mm = 0.0f;
+                dx_mm         = 0.0f;
+                clamp_x_min   = 1U;
+            }
+            else if ((kin->cur_x_mm + dx_mm) < 0.0f)
+            {
+                dx_mm = -kin->cur_x_mm;
+            }
         }
-        else if (dx_mm > rem_x)
+        else if (dx_mm > 0.0f)
         {
-            dx_mm = rem_x;
+            float rem_x = COREXY_MAX_X_MM - kin->cur_x_mm;
+            if (rem_x <= 0.005f)
+            {
+                kin->cur_x_mm = COREXY_MAX_X_MM;
+                dx_mm         = 0.0f;
+                clamp_x_max   = 1U;
+            }
+            else if (dx_mm > rem_x)
+            {
+                dx_mm = rem_x;
+            }
         }
     }
-    if (dy_mm > 0.0f)
+
+    if (kin->y_homed_ok != 0U)
     {
-        float rem_y = COREXY_MAX_Y_MM - kin->cur_y_mm;
-        if ((rem_y != rem_y) || (rem_y <= 0.005f))
+        if (dy_mm < 0.0f)
         {
-            kin->cur_y_mm = COREXY_MAX_Y_MM;
-            dy_mm         = 0.0f;
-            clamp_y       = 1U;
+            if (kin->cur_y_mm <= 0.005f)
+            {
+                kin->cur_y_mm = 0.0f;
+                dy_mm         = 0.0f;
+                clamp_y_min   = 1U;
+            }
+            else if ((kin->cur_y_mm + dy_mm) < 0.0f)
+            {
+                dy_mm = -kin->cur_y_mm;
+            }
         }
-        else if (dy_mm > rem_y)
+        else if (dy_mm > 0.0f)
         {
-            dy_mm = rem_y;
+            float rem_y = COREXY_MAX_Y_MM - kin->cur_y_mm;
+            if ((rem_y != rem_y) || (rem_y <= 0.005f))
+            {
+                kin->cur_y_mm = COREXY_MAX_Y_MM;
+                dy_mm         = 0.0f;
+                clamp_y_max   = 1U;
+            }
+            else if (dy_mm > rem_y)
+            {
+                dy_mm = rem_y;
+            }
         }
     }
 
@@ -302,18 +318,7 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
     {
         ResetHoldMotionState(1U);
         s_mgr.coord_wait_release = 1U;
-        if ((clamp_x != 0U) && (clamp_y != 0U))
-        {
-            HookNotifyEvent("SOFT_LIMIT", "XY_MAX");
-        }
-        else if (clamp_x != 0U)
-        {
-            HookNotifyEvent("SOFT_LIMIT", "X_MAX");
-        }
-        else if (clamp_y != 0U)
-        {
-            HookNotifyEvent("SOFT_LIMIT", "Y_MAX");
-        }
+        NotifySoftLimitEvent(clamp_x_min, clamp_y_min, clamp_x_max, clamp_y_max);
         HookNotifyUrgent();
         return 0U;
     }
@@ -348,27 +353,6 @@ static uint8_t CoordHold_StepOnce(uint32_t dt_ms)
     return 0U;
 }
 
-/* 1 ms 高频安全检查：长按期间一旦向 -X/-Y 触碰硬限位，立即毫秒级急停 */
-static void CoordHold_CheckLimitSafety(uint32_t now)
-{
-    if (s_mgr.hold_dir == COORD_HOLD_NONE)
-    {
-        return;
-    }
-
-    uint8_t hit_x = ((s_mgr.hold_ux < -0.05f) && (BspInput_IsLimitXTriggered() != 0U)) ? 1U : 0U;
-    uint8_t hit_y = ((s_mgr.hold_uy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U)) ? 1U : 0U;
-    if ((hit_x != 0U) || (hit_y != 0U))
-    {
-        Emm42_EmergencyStopAll();
-        CoreXYKin_ScheduleReanchorAfterEstop(now);
-        ResetHoldMotionState(1U);
-        s_mgr.coord_wait_release = 1U;
-        HookNotifyUrgent();
-        HookNotifyEvent("LIMIT_HIT", (hit_x && hit_y) ? "XY" : (hit_x ? "X" : "Y"));
-    }
-}
-
 static void CoordHold_Update(uint32_t now)
 {
     /* 远程看门狗到期自动复位防飞车 */
@@ -377,9 +361,8 @@ static void CoordHold_Update(uint32_t now)
         s_mgr.rem_hold_dir = COORD_HOLD_NONE;
     }
 
-    /* 未处于回零/GOTO/演示模式时响应远程八向或 360° 向量长按 */
-    if ((MotionHoming_IsBusy() != 0U) ||
-        (MotionTraj_IsGotoActive() != 0U) ||
+    /* 未处于 GOTO/演示模式时响应远程八向或 360° 向量长按 */
+    if ((MotionTraj_IsGotoActive() != 0U) ||
         (MotionTraj_IsDemoActive() != 0U))
     {
         return;
@@ -393,13 +376,6 @@ static void CoordHold_Update(uint32_t now)
 
     if (s_mgr.hold_dir != COORD_HOLD_NONE)
     {
-        /* 先做硬限位检查（与 1ms SafetyTick 双保险） */
-        CoordHold_CheckLimitSafety(now);
-        if (s_mgr.hold_dir == COORD_HOLD_NONE)
-        {
-            return;
-        }
-
         if (want == COORD_HOLD_NONE)
         {
             /* 若极短点按 (<10ms) 尚未发步，补 1 个微步便于 0.1mm 级微调 */
@@ -413,28 +389,11 @@ static void CoordHold_Update(uint32_t now)
             return;
         }
 
-        /* 支持 360° 无极摇杆或斜向双键丝滑换向 */
+        /* 支持 360° 无极摇杆丝滑换向 */
         if ((want != s_mgr.hold_dir) ||
             (fabsf(want_ux - s_mgr.hold_ux) > 0.01f) ||
             (fabsf(want_uy - s_mgr.hold_uy) > 0.01f))
         {
-            if ((want_ux < -0.05f) && (BspInput_IsLimitXTriggered() != 0U))
-            {
-                ResetHoldMotionState(1U);
-                s_mgr.coord_wait_release = 1U;
-                HookNotifyUrgent();
-                HookNotifyEvent("LIMIT_BLOCK", "X");
-                return;
-            }
-            if ((want_uy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U))
-            {
-                ResetHoldMotionState(1U);
-                s_mgr.coord_wait_release = 1U;
-                HookNotifyUrgent();
-                HookNotifyEvent("LIMIT_BLOCK", "Y");
-                return;
-            }
-
             CoordHoldDir_t prev_oct = CoreXYKin_NearestOctant(s_mgr.hold_ux, s_mgr.hold_uy);
             CoordHoldDir_t new_oct  = CoreXYKin_NearestOctant(want_ux, want_uy);
             s_mgr.hold_dir = want;
@@ -472,44 +431,20 @@ static void CoordHold_Update(uint32_t now)
         return;
     }
 
-    if ((want_ux < -0.05f) && (BspInput_IsLimitXTriggered() != 0U))
-    {
-        s_mgr.rem_hold_dir       = COORD_HOLD_NONE;
-        s_mgr.coord_wait_release = 1U;
-        HookNotifyEvent("LIMIT_BLOCK", "X");
-        return;
-    }
-    if ((want_uy < -0.05f) && (BspInput_IsLimitYTriggered() != 0U))
-    {
-        s_mgr.rem_hold_dir       = COORD_HOLD_NONE;
-        s_mgr.coord_wait_release = 1U;
-        HookNotifyEvent("LIMIT_BLOCK", "Y");
-        return;
-    }
-
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
     {
         const CoreXYKinState_t *kin = CoreXYKin_GetState();
-        uint8_t x_blocked  = ((want_ux > 0.05f) && (kin->cur_x_mm >= (COREXY_MAX_X_MM - 0.005f))) ? 1U : 0U;
-        uint8_t y_blocked  = ((want_uy > 0.05f) && (kin->cur_y_mm >= (COREXY_MAX_Y_MM - 0.005f))) ? 1U : 0U;
-        uint8_t x_can_move = ((fabsf(want_ux) > 0.05f) && (x_blocked == 0U)) ? 1U : 0U;
-        uint8_t y_can_move = ((fabsf(want_uy) > 0.05f) && (y_blocked == 0U)) ? 1U : 0U;
+        uint8_t x_min_blk  = ((kin->x_homed_ok != 0U) && (want_ux < -0.05f) && (kin->cur_x_mm <= 0.005f)) ? 1U : 0U;
+        uint8_t y_min_blk  = ((kin->y_homed_ok != 0U) && (want_uy < -0.05f) && (kin->cur_y_mm <= 0.005f)) ? 1U : 0U;
+        uint8_t x_max_blk  = ((kin->x_homed_ok != 0U) && (want_ux > 0.05f)  && (kin->cur_x_mm >= (COREXY_MAX_X_MM - 0.005f))) ? 1U : 0U;
+        uint8_t y_max_blk  = ((kin->y_homed_ok != 0U) && (want_uy > 0.05f)  && (kin->cur_y_mm >= (COREXY_MAX_Y_MM - 0.005f))) ? 1U : 0U;
+        uint8_t x_can_move = ((fabsf(want_ux) > 0.05f) && (x_min_blk == 0U) && (x_max_blk == 0U)) ? 1U : 0U;
+        uint8_t y_can_move = ((fabsf(want_uy) > 0.05f) && (y_min_blk == 0U) && (y_max_blk == 0U)) ? 1U : 0U;
         if ((x_can_move == 0U) && (y_can_move == 0U))
         {
             s_mgr.rem_hold_dir       = COORD_HOLD_NONE;
             s_mgr.coord_wait_release = 1U;
-            if ((x_blocked != 0U) && (y_blocked != 0U))
-            {
-                HookNotifyEvent("SOFT_LIMIT", "XY_MAX");
-            }
-            else if (x_blocked != 0U)
-            {
-                HookNotifyEvent("SOFT_LIMIT", "X_MAX");
-            }
-            else
-            {
-                HookNotifyEvent("SOFT_LIMIT", "Y_MAX");
-            }
+            NotifySoftLimitEvent(x_min_blk, y_min_blk, x_max_blk, y_max_blk);
             return;
         }
     }
@@ -529,128 +464,10 @@ static void CoordHold_Update(uint32_t now)
     HookNotifyUrgent();
 }
 
-/* ======================== 单次点动防撞保护检查 ======================== */
-
-static void ProcessJogGuards(uint32_t now)
-{
-    CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-
-    if (s_mgr.neg_x_jog_guard_until_ms != 0U)
-    {
-        if ((int32_t)(now - s_mgr.neg_x_jog_guard_until_ms) >= 0)
-        {
-            s_mgr.neg_x_jog_guard_until_ms = 0U;
-        }
-        else if (BspInput_IsLimitXTriggered() != 0U)
-        {
-            s_mgr.neg_x_jog_guard_until_ms = 0U;
-            s_mgr.pos_y_jog_guard_until_ms = 0U;
-            Emm42_EmergencyStopAll();
-            if ((s_mgr.jog_expected_ms > 0U) && (s_mgr.jog_delta_mm > 0.0f))
-            {
-                uint32_t elapsed = now - s_mgr.jog_start_ms;
-                if (elapsed < s_mgr.jog_expected_ms)
-                {
-                    kin->cur_x_mm += s_mgr.jog_delta_mm *
-                                     ((float)(s_mgr.jog_expected_ms - elapsed) / (float)s_mgr.jog_expected_ms);
-                }
-                s_mgr.jog_expected_ms = 0U;
-            }
-            CoreXYKin_ScheduleReanchorAfterEstop(now);
-            HookNotifyEvent("LIMIT_HIT", "X");
-            HookNotifyUrgent();
-        }
-    }
-
-    if (s_mgr.pos_y_jog_guard_until_ms != 0U)
-    {
-        if ((int32_t)(now - s_mgr.pos_y_jog_guard_until_ms) >= 0)
-        {
-            s_mgr.pos_y_jog_guard_until_ms = 0U;
-        }
-        else if (BspInput_IsLimitYTriggered() != 0U)
-        {
-            s_mgr.pos_y_jog_guard_until_ms = 0U;
-            s_mgr.neg_x_jog_guard_until_ms = 0U;
-            Emm42_EmergencyStopAll();
-            if ((s_mgr.jog_expected_ms > 0U) && (s_mgr.jog_delta_mm > 0.0f))
-            {
-                uint32_t elapsed = now - s_mgr.jog_start_ms;
-                if (elapsed < s_mgr.jog_expected_ms)
-                {
-                    kin->cur_y_mm += s_mgr.jog_delta_mm *
-                                     ((float)(s_mgr.jog_expected_ms - elapsed) / (float)s_mgr.jog_expected_ms);
-                }
-                s_mgr.jog_expected_ms = 0U;
-            }
-            CoreXYKin_ScheduleReanchorAfterEstop(now);
-            HookNotifyEvent("LIMIT_HIT", "Y");
-            HookNotifyUrgent();
-        }
-    }
-
-#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (s_mgr.pos_x_jog_guard_until_ms != 0U)
-    {
-        if ((int32_t)(now - s_mgr.pos_x_jog_guard_until_ms) >= 0)
-        {
-            s_mgr.pos_x_jog_guard_until_ms = 0U;
-        }
-        else if (kin->cur_x_mm > (COREXY_MAX_X_MM + 0.05f))
-        {
-            s_mgr.pos_x_jog_guard_until_ms = 0U;
-            Emm42_EmergencyStopAll();
-            CoreXYKin_ScheduleReanchorAfterEstop(now);
-            HookNotifyEvent("SOFT_LIMIT", "X_MAX");
-            HookNotifyUrgent();
-        }
-    }
-
-    if (s_mgr.neg_y_jog_guard_until_ms != 0U)
-    {
-        if ((int32_t)(now - s_mgr.neg_y_jog_guard_until_ms) >= 0)
-        {
-            s_mgr.neg_y_jog_guard_until_ms = 0U;
-        }
-        else if (kin->cur_y_mm > (COREXY_MAX_Y_MM + 0.05f))
-        {
-            s_mgr.neg_y_jog_guard_until_ms = 0U;
-            Emm42_EmergencyStopAll();
-            CoreXYKin_ScheduleReanchorAfterEstop(now);
-            HookNotifyEvent("SOFT_LIMIT", "Y_MAX");
-            HookNotifyUrgent();
-        }
-    }
-#endif
-}
-
 /* ======================== 状态编码与快照生成 ======================== */
 
 static const char *ComputeStateCode(void)
 {
-    HomingState_t hs = MotionHoming_GetState();
-    uint8_t xy_seq   = MotionHoming_IsXYSeq();
-
-    if (hs == HOMING_BOOT_WAIT) return "HOME_BOOT";
-    if ((hs == HOMING_X_FAST) ||
-        (hs == HOMING_X_BACKOFF_START) ||
-        (hs == HOMING_X_BACKOFF_WAIT) ||
-        (hs == HOMING_X_SLOW) ||
-        (hs == HOMING_SETTLE_X_DONE))
-    {
-        return (xy_seq != 0U) ? "HOME_XY" : "HOME_X";
-    }
-    if ((hs == HOMING_XY_WAIT_Y) ||
-        (hs == HOMING_Y_FAST) ||
-        (hs == HOMING_Y_BACKOFF_START) ||
-        (hs == HOMING_Y_BACKOFF_WAIT) ||
-        (hs == HOMING_Y_SLOW) ||
-        (hs == HOMING_SETTLE_Y_DONE) ||
-        (hs == HOMING_SETTLE_XY_DONE))
-    {
-        return (xy_seq != 0U) ? "HOME_XY" : "HOME_Y";
-    }
-
     DemoPhase_t dp = MotionTraj_GetDemoPhase();
     if ((dp == DEMO_TO_CENTER) || (dp == DEMO_CENTER_SETTLE)) return "DEMO_CENTER";
     if ((dp == DEMO_RAMP_IN)   || (dp == DEMO_CRUISE))        return "DEMO_RUN";
@@ -696,15 +513,6 @@ void Motion_Init(const MotionHooks_t *hooks)
     ZAxis_Init();
     ZAxis_SetUrgentTelemCallback(HookNotifyUrgent);
 
-    HomingHooks_t h_hooks = {
-        .enable_all       = Bridge_SetAllEnable,
-        .estop_all        = Bridge_EstopAll,
-        .set_wait_release = Bridge_SetWaitRelease,
-        .notify_event     = HookNotifyEvent,
-        .notify_urgent    = HookNotifyUrgent
-    };
-    MotionHoming_Init(&h_hooks);
-
     TrajHooks_t t_hooks = {
         .ensure_enabled_anchored = EnsureCoreXYEnabledAndAnchored,
         .estop_all               = Bridge_EstopAll,
@@ -715,33 +523,14 @@ void Motion_Init(const MotionHooks_t *hooks)
     MotionTraj_Init(&t_hooks);
 }
 
-void Motion_StartBootHoming(uint32_t now)
-{
-    MotionHoming_StartBootAuto(now);
-}
-
 void Motion_SafetyTick(uint32_t now)
 {
-    uint8_t is_idle = ((MotionHoming_IsBusy() == 0U) &&
-                       (MotionTraj_IsDemoActive() == 0U) &&
+    uint8_t is_idle = ((MotionTraj_IsDemoActive() == 0U) &&
                        (MotionTraj_IsGotoActive() == 0U) &&
                        (s_mgr.hold_dir == COORD_HOLD_NONE)) ? 1U : 0U;
 
-    /* 1. 急停停稳后的编码器重锚定 */
+    /* 急停停稳后的编码器重锚定 */
     CoreXYKin_ProcessPendingReanchor(now, is_idle);
-
-    /* 2. 二段式限位回零状态机（1 ms 响应，确保 40/8 RPM 碰限位零过冲） */
-    MotionHoming_Update(now);
-
-    /* 3. 长按移动硬限位毫秒级保护 */
-    CoordHold_CheckLimitSafety(now);
-
-    /* 4. 定点 GOTO 与图形演示硬限位 1 ms 保护 */
-    MotionTraj_GotoSafetyCheck(now);
-    MotionTraj_DemoSafetyCheck(now);
-
-    /* 5. 单次点动防撞保护计时器 */
-    ProcessJogGuards(now);
 }
 
 void Motion_ControlTick(uint32_t now)
@@ -774,7 +563,6 @@ void Motion_KeepAliveTick(uint32_t now)
     }
     else if ((MotionTraj_IsDemoActive() == 0U) &&
              (MotionTraj_IsGotoActive() == 0U) &&
-             (MotionHoming_IsBusy() == 0U) &&
              (s_mgr.hold_dir == COORD_HOLD_NONE) &&
              (ZAxis_IsActive() == 0U) &&
              ((now - s_mgr.last_cfg_retry_tick) >= CFG_RETRY_INTERVAL_MS))
@@ -810,23 +598,20 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
     {
     case MOTION_CMD_ESTOP:
     {
-        uint8_t was_homing = MotionHoming_IsBusy();
         const CoreXYKinState_t *kin = CoreXYKin_GetState();
 
         LatchAllAbortPositions(now);
-        MotionHoming_Abort(now, 0U);
         MotionTraj_DemoForceIdle();
         MotionTraj_GotoForceIdle();
         ResetHoldMotionState(1U);
-        ClearJogGuards();
         ZAxis_AbortAll(now, 0U);
 
         (void)Emm42Motor_EmergencyStop(MOTOR_1);
         (void)Emm42Motor_EmergencyStop(MOTOR_2);
         (void)Emm42Motor_EmergencyStop(MOTOR_3);
 
-        /* 已校准状态下保留电机硬件磁编码器真实 (0,0) 原点，仅未标定时延迟重锚定 */
-        if ((was_homing != 0U) || ((kin->x_homed_ok == 0U) && (kin->y_homed_ok == 0U)))
+        /* 已标定软件原点时保留电机硬件磁编码器零点基准，仅未标定时延迟重锚定 */
+        if ((kin->x_homed_ok == 0U) && (kin->y_homed_ok == 0U))
         {
             CoreXYKin_ScheduleReanchorAfterEstop(now);
         }
@@ -865,41 +650,69 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
         MotionTraj_GotoForceIdle();
         ResetHoldMotionState(1U);
         ZAxis_AbortAll(now, 0U);
-        if (MotionHoming_IsBusy() != 0U)
-        {
-            MotionHoming_Abort(now, 0U);
-        }
         s_mgr.coord_wait_release = 1U;
-        ClearJogGuards();
         Emm42_ToggleAllEnable();
         HookNotifyUrgent();
         return HAL_OK;
 
-    case MOTION_CMD_HOME_START:
-        if (MotionHoming_IsBusy() != 0U)
+    case MOTION_CMD_SET_ZERO:
+    {
+        if ((MotionTraj_IsGotoActive() != 0U) ||
+            (MotionTraj_IsDemoActive() != 0U) ||
+            (s_mgr.hold_dir != COORD_HOLD_NONE))
         {
             return HAL_BUSY;
         }
-        MotionTraj_GotoForceIdle();
-        MotionTraj_DemoForceIdle();
-        ResetHoldMotionState(1U);
-        ClearJogGuards();
-        MotionHoming_StartMode(cmd->param_u8, now);
-        return HAL_OK;
 
-    case MOTION_CMD_HOME_ABORT:
-        if (MotionHoming_IsBusy() != 0U)
+        CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
+        ZeroMode_t zmode = (ZeroMode_t)cmd->param_u8;
+
+        if (zmode == ZERO_MODE_CLEAR)
         {
-            MotionHoming_Abort(now, 1U);
-            Emm42_EmergencyStopAll();
-            HookNotifyEvent("HOME_ABORT", "USER");
+            kin->x_homed_ok          = 0U;
+            kin->y_homed_ok          = 0U;
+            kin->origin_valid        = 0U;
+            s_mgr.coord_wait_release = 0U;
+            HookNotifyEvent("ORIGIN_CLEARED", "XY");
             HookNotifyUrgent();
+            return HAL_OK;
         }
+
+        if ((zmode == ZERO_MODE_X) || (zmode == ZERO_MODE_XY) || (zmode == ZERO_MODE_ALL))
+        {
+            kin->cur_x_mm   = 0.0f;
+            kin->x_homed_ok = 1U;
+        }
+        if ((zmode == ZERO_MODE_Y) || (zmode == ZERO_MODE_XY) || (zmode == ZERO_MODE_ALL))
+        {
+            kin->cur_y_mm   = 0.0f;
+            kin->y_homed_ok = 1U;
+        }
+        kin->origin_valid = ((kin->x_homed_ok != 0U) && (kin->y_homed_ok != 0U)) ? 1U : 0U;
+
+        CoreXYKin_SyncZeroAnchorHere();
+        (void)BspUart_FlushTx(BSP_UART_M1, 5U);
+        (void)BspUart_FlushTx(BSP_UART_M2, 5U);
+        (void)CoreXYKin_CheckCoordDispChanged();
+
+        if (zmode == ZERO_MODE_ALL)
+        {
+            ZAxis_Zero();
+            (void)BspUart_FlushTx(BSP_UART_M3, 5U);
+        }
+
+        s_mgr.coord_wait_release = 0U;
+        const char *detail = (zmode == ZERO_MODE_X)   ? "X" :
+                             (zmode == ZERO_MODE_Y)   ? "Y" :
+                             (zmode == ZERO_MODE_ALL) ? "ALL" : "XY";
+        HookNotifyEvent("ORIGIN_SET", detail);
+        HookNotifyUrgent();
         return HAL_OK;
+    }
 
     case MOTION_CMD_GOTO_ABS:
     {
-        if ((MotionHoming_IsBusy() != 0U) || (MotionTraj_IsDemoActive() != 0U))
+        if (MotionTraj_IsDemoActive() != 0U)
         {
             return HAL_BUSY;
         }
@@ -913,7 +726,7 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
 
     case MOTION_CMD_GOTO_REL:
     {
-        if ((MotionHoming_IsBusy() != 0U) || (MotionTraj_IsDemoActive() != 0U))
+        if (MotionTraj_IsDemoActive() != 0U)
         {
             return HAL_BUSY;
         }
@@ -932,7 +745,7 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
         return HAL_OK;
 
     case MOTION_CMD_DEMO_START:
-        if ((MotionHoming_IsBusy() != 0U) || (MotionTraj_IsDemoActive() != 0U))
+        if (MotionTraj_IsDemoActive() != 0U)
         {
             return HAL_BUSY;
         }
@@ -943,7 +756,6 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
         s_mgr.selected_shape = cmd->shape;
         MotionTraj_GotoForceIdle();
         ResetHoldMotionState(1U);
-        ClearJogGuards();
         return HAL_OK;
 
     case MOTION_CMD_DEMO_STOP:
@@ -951,8 +763,7 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
         return HAL_OK;
 
     case MOTION_CMD_REM_HOLD_SET:
-        if ((MotionHoming_IsBusy() != 0U) ||
-            (MotionTraj_IsDemoActive() != 0U) ||
+        if ((MotionTraj_IsDemoActive() != 0U) ||
             (MotionTraj_IsGotoActive() != 0U))
         {
             return HAL_BUSY;
@@ -1002,7 +813,7 @@ HAL_StatusTypeDef Motion_DispatchCmd(const MotionCmd_t *cmd, uint32_t now)
     }
 }
 
-/* ======================== 本地按键协同与只读查询实现 ======================== */
+/* ======================== 状态协同与只读查询实现 ======================== */
 
 void Motion_SetWaitRelease(void)
 {
@@ -1012,11 +823,6 @@ void Motion_SetWaitRelease(void)
 void Motion_MarkUserInteracted(void)
 {
     s_mgr.user_touched_enable = 1U;
-}
-
-void Motion_ClearHomingDoneFlag(void)
-{
-    MotionHoming_ClearDoneFlag();
 }
 
 DemoShape_t Motion_GetSelectedShape(void)
@@ -1034,7 +840,6 @@ void Motion_SetSelectedShape(DemoShape_t shape)
 
 MotionMode_t Motion_GetMode(void)
 {
-    if (MotionHoming_IsBusy() != 0U)     return MOTION_MODE_HOMING;
     if (MotionTraj_IsDemoActive() != 0U) return MOTION_MODE_DEMO;
     if (MotionTraj_IsGotoActive() != 0U) return MOTION_MODE_GOTO;
     if (s_mgr.hold_dir != COORD_HOLD_NONE) return MOTION_MODE_JOG;
@@ -1055,28 +860,23 @@ void Motion_GetSnapshot(MotionSnapshot_t *out)
 
     const CoreXYKinState_t *kin = CoreXYKin_GetState();
 
-    out->mode             = Motion_GetMode();
-    out->homing_state     = MotionHoming_GetState();
-    out->homing_is_xy_seq = MotionHoming_IsXYSeq();
-    out->is_boot_homing   = MotionHoming_IsBootHoming();
-    out->demo_phase       = MotionTraj_GetDemoPhase();
-    out->demo_shape       = (MotionTraj_IsDemoActive() != 0U) ? MotionTraj_GetDemoShape() : s_mgr.selected_shape;
-    out->goto_active      = MotionTraj_IsGotoActive();
-    out->hold_dir         = s_mgr.hold_dir;
-    out->hold_ux          = s_mgr.hold_ux;
-    out->hold_uy          = s_mgr.hold_uy;
-    out->z_hold_dir       = ZAxis_GetHoldDir();
-    out->x_mm             = kin->cur_x_mm;
-    out->y_mm             = kin->cur_y_mm;
-    out->z_turns          = ZAxis_GetCurrentTurns();
-    out->rt_rpm           = s_mgr.rt_rpm;
-    out->locked           = ((s_mgr.all_enabled != 0U) || (Emm42Motor_IsAnyEnabled() != 0U)) ? 1U : 0U;
-    out->origin_valid     = kin->origin_valid;
-    out->x_homed_ok       = kin->x_homed_ok;
-    out->y_homed_ok       = kin->y_homed_ok;
-    out->limit_x_trig     = BspInput_IsLimitXTriggered();
-    out->limit_y_trig     = BspInput_IsLimitYTriggered();
-    out->state_code       = ComputeStateCode();
+    out->mode         = Motion_GetMode();
+    out->demo_phase   = MotionTraj_GetDemoPhase();
+    out->demo_shape   = (MotionTraj_IsDemoActive() != 0U) ? MotionTraj_GetDemoShape() : s_mgr.selected_shape;
+    out->goto_active  = MotionTraj_IsGotoActive();
+    out->hold_dir     = s_mgr.hold_dir;
+    out->hold_ux      = s_mgr.hold_ux;
+    out->hold_uy      = s_mgr.hold_uy;
+    out->z_hold_dir   = ZAxis_GetHoldDir();
+    out->x_mm         = kin->cur_x_mm;
+    out->y_mm         = kin->cur_y_mm;
+    out->z_turns      = ZAxis_GetCurrentTurns();
+    out->rt_rpm       = s_mgr.rt_rpm;
+    out->locked       = ((s_mgr.all_enabled != 0U) || (Emm42Motor_IsAnyEnabled() != 0U)) ? 1U : 0U;
+    out->origin_valid = kin->origin_valid;
+    out->x_homed_ok   = kin->x_homed_ok;
+    out->y_homed_ok   = kin->y_homed_ok;
+    out->state_code   = ComputeStateCode();
 }
 
 /* ======================== 兼容原 emm42_ctrl.h 全量外部 API ======================== */
@@ -1187,10 +987,6 @@ void Emm42_SetAllEnable(uint8_t enable)
         ResetHoldMotionState(1U);
         ZAxis_AbortAll(now, 0U);
         CoreXYKin_ClearPendingReanchor();
-        if (MotionHoming_IsBusy() != 0U)
-        {
-            MotionHoming_Abort(now, 0U);
-        }
 
         if (Emm42Motor_IsAnyEnabled() != 0U)
         {
@@ -1259,26 +1055,26 @@ uint8_t Emm42_IsAllEnabled(void)
 HAL_StatusTypeDef CoreXY_MoveLeftTurns(float turns)
 {
     if (turns <= 0.0f) return HAL_OK;
-    if (BspInput_IsLimitXTriggered() != 0U) return HAL_ERROR;
-
-    EnsureCoreXYEnabledAndAnchored();
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-    float prev_x_mm       = kin->cur_x_mm;
-    float delta_mm        = turns * COREXY_BELT_MM_PER_REV;
-    kin->cur_x_mm        -= delta_mm;
-
-    uint32_t now                    = HAL_GetTick();
-    s_mgr.jog_start_ms              = now;
-    s_mgr.jog_expected_ms           = (uint32_t)((turns * 60000.0f) / (float)MOTOR_DEFAULT_RPM) + 120U;
-    s_mgr.jog_delta_mm              = delta_mm;
-    s_mgr.neg_x_jog_guard_until_ms  = now + s_mgr.jog_expected_ms + 250U;
-
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm <= 0.01f))
+    {
+        return HAL_ERROR;
+    }
+#endif
+    EnsureCoreXYEnabledAndAnchored();
+    float prev_x_mm = kin->cur_x_mm;
+    kin->cur_x_mm  -= turns * COREXY_BELT_MM_PER_REV;
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm < 0.0f))
+    {
+        kin->cur_x_mm = 0.0f;
+    }
+#endif
     HAL_StatusTypeDef ret = CoreXYKin_MoveToAbsCurrentMM(MOTOR_DEFAULT_RPM, MOTOR_DEFAULT_ACC, 0U);
     if (ret != HAL_OK)
     {
-        kin->cur_x_mm                  = prev_x_mm;
-        s_mgr.jog_expected_ms          = 0U;
-        s_mgr.neg_x_jog_guard_until_ms = 0U;
+        kin->cur_x_mm = prev_x_mm;
     }
     return ret;
 }
@@ -1288,7 +1084,7 @@ HAL_StatusTypeDef CoreXY_MoveRightTurns(float turns)
     if (turns <= 0.0f) return HAL_OK;
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_x_mm >= (COREXY_MAX_X_MM - 0.01f))
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm >= (COREXY_MAX_X_MM - 0.01f)))
     {
         return HAL_ERROR;
     }
@@ -1297,7 +1093,7 @@ HAL_StatusTypeDef CoreXY_MoveRightTurns(float turns)
     float prev_x_mm = kin->cur_x_mm;
     kin->cur_x_mm  += turns * COREXY_BELT_MM_PER_REV;
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_x_mm > COREXY_MAX_X_MM)
+    if ((kin->x_homed_ok != 0U) && (kin->cur_x_mm > COREXY_MAX_X_MM))
     {
         kin->cur_x_mm = COREXY_MAX_X_MM;
     }
@@ -1315,7 +1111,7 @@ HAL_StatusTypeDef CoreXY_MoveBackTurns(float turns)
     if (turns <= 0.0f) return HAL_OK;
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_y_mm >= (COREXY_MAX_Y_MM - 0.01f))
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm >= (COREXY_MAX_Y_MM - 0.01f)))
     {
         return HAL_ERROR;
     }
@@ -1324,7 +1120,7 @@ HAL_StatusTypeDef CoreXY_MoveBackTurns(float turns)
     float prev_y_mm = kin->cur_y_mm;
     kin->cur_y_mm  += turns * COREXY_BELT_MM_PER_REV;
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_y_mm > COREXY_MAX_Y_MM)
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm > COREXY_MAX_Y_MM))
     {
         kin->cur_y_mm = COREXY_MAX_Y_MM;
     }
@@ -1340,26 +1136,26 @@ HAL_StatusTypeDef CoreXY_MoveBackTurns(float turns)
 HAL_StatusTypeDef CoreXY_MoveFrontTurns(float turns)
 {
     if (turns <= 0.0f) return HAL_OK;
-    if (BspInput_IsLimitYTriggered() != 0U) return HAL_ERROR;
-
-    EnsureCoreXYEnabledAndAnchored();
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
-    float prev_y_mm       = kin->cur_y_mm;
-    float delta_mm        = turns * COREXY_BELT_MM_PER_REV;
-    kin->cur_y_mm        -= delta_mm;
-
-    uint32_t now                    = HAL_GetTick();
-    s_mgr.jog_start_ms              = now;
-    s_mgr.jog_expected_ms           = (uint32_t)((turns * 60000.0f) / (float)MOTOR_DEFAULT_RPM) + 120U;
-    s_mgr.jog_delta_mm              = delta_mm;
-    s_mgr.pos_y_jog_guard_until_ms  = now + s_mgr.jog_expected_ms + 250U;
-
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm <= 0.01f))
+    {
+        return HAL_ERROR;
+    }
+#endif
+    EnsureCoreXYEnabledAndAnchored();
+    float prev_y_mm = kin->cur_y_mm;
+    kin->cur_y_mm  -= turns * COREXY_BELT_MM_PER_REV;
+#if (COREXY_SOFT_LIMIT_ENABLE != 0U)
+    if ((kin->y_homed_ok != 0U) && (kin->cur_y_mm < 0.0f))
+    {
+        kin->cur_y_mm = 0.0f;
+    }
+#endif
     HAL_StatusTypeDef ret = CoreXYKin_MoveToAbsCurrentMM(MOTOR_DEFAULT_RPM, MOTOR_DEFAULT_ACC, 0U);
     if (ret != HAL_OK)
     {
-        kin->cur_y_mm                  = prev_y_mm;
-        s_mgr.jog_expected_ms          = 0U;
-        s_mgr.pos_y_jog_guard_until_ms = 0U;
+        kin->cur_y_mm = prev_y_mm;
     }
     return ret;
 }
@@ -1369,11 +1165,11 @@ HAL_StatusTypeDef CoreXY_MoveDeltaXY_MM(float dx_mm, float dy_mm, uint16_t rpm, 
 {
     CoreXYKinState_t *kin = CoreXYKin_GetStateMut();
 
-    if ((dx_mm < -0.01f) && (BspInput_IsLimitXTriggered() != 0U)) return HAL_ERROR;
-    if ((dy_mm >  0.01f) && (BspInput_IsLimitYTriggered() != 0U)) return HAL_ERROR;
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if ((dx_mm >  0.01f) && (kin->cur_x_mm >= COREXY_MAX_X_MM)) return HAL_ERROR;
-    if ((dy_mm < -0.01f) && (kin->cur_y_mm >= COREXY_MAX_Y_MM)) return HAL_ERROR;
+    if ((kin->x_homed_ok != 0U) && (dx_mm < -0.01f) && (kin->cur_x_mm <= 0.01f)) return HAL_ERROR;
+    if ((kin->y_homed_ok != 0U) && (dy_mm >  0.01f) && (kin->cur_y_mm <= 0.01f)) return HAL_ERROR;
+    if ((kin->x_homed_ok != 0U) && (dx_mm >  0.01f) && (kin->cur_x_mm >= COREXY_MAX_X_MM)) return HAL_ERROR;
+    if ((kin->y_homed_ok != 0U) && (dy_mm < -0.01f) && (kin->cur_y_mm >= COREXY_MAX_Y_MM)) return HAL_ERROR;
 #endif
 
     EnsureCoreXYEnabledAndAnchored();
@@ -1382,8 +1178,16 @@ HAL_StatusTypeDef CoreXY_MoveDeltaXY_MM(float dx_mm, float dy_mm, uint16_t rpm, 
     kin->cur_x_mm  += dx_mm;
     kin->cur_y_mm  -= dy_mm;
 #if (COREXY_SOFT_LIMIT_ENABLE != 0U)
-    if (kin->cur_x_mm > COREXY_MAX_X_MM) kin->cur_x_mm = COREXY_MAX_X_MM;
-    if (kin->cur_y_mm > COREXY_MAX_Y_MM) kin->cur_y_mm = COREXY_MAX_Y_MM;
+    if (kin->x_homed_ok != 0U)
+    {
+        if (kin->cur_x_mm < 0.0f)            kin->cur_x_mm = 0.0f;
+        if (kin->cur_x_mm > COREXY_MAX_X_MM) kin->cur_x_mm = COREXY_MAX_X_MM;
+    }
+    if (kin->y_homed_ok != 0U)
+    {
+        if (kin->cur_y_mm < 0.0f)            kin->cur_y_mm = 0.0f;
+        if (kin->cur_y_mm > COREXY_MAX_Y_MM) kin->cur_y_mm = COREXY_MAX_Y_MM;
+    }
 #endif
 
     HAL_StatusTypeDef ret = CoreXYKin_MoveToAbsCurrentMM(rpm, acc, 0U);
@@ -1447,9 +1251,6 @@ void CoreXY_CircleStart(void)       { CoreXY_DemoStart(DEMO_SHAPE_CIRCLE); }
 void CoreXY_CircleStop(void)        { CoreXY_DemoStop(); }
 void CoreXY_CircleToggle(void)      { CoreXY_DemoToggle(DEMO_SHAPE_CIRCLE); }
 uint8_t CoreXY_IsCircleActive(void) { return MotionTraj_IsDemoActive(); }
-
-uint8_t CoreXY_IsLimitXTriggered(void) { return BspInput_IsLimitXTriggered(); }
-uint8_t CoreXY_IsLimitYTriggered(void) { return BspInput_IsLimitYTriggered(); }
 
 void CoreXY_GetCurrentPositionMM(float *out_x_mm, float *out_y_mm)
 {

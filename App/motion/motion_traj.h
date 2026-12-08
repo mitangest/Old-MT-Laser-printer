@@ -31,7 +31,6 @@ HAL_StatusTypeDef MotionTraj_GotoStart(float target_x_mm, float target_y_mm, uin
 void    MotionTraj_GotoStop(void);
 void    MotionTraj_GotoForceIdle(void);
 void    MotionTraj_GotoLatchAbort(uint32_t now);
-void    MotionTraj_GotoSafetyCheck(uint32_t now);
 void    MotionTraj_GotoUpdate(uint32_t now);
 uint8_t MotionTraj_IsGotoActive(void);
 
@@ -40,7 +39,6 @@ uint8_t     MotionTraj_DemoStart(DemoShape_t shape);
 void        MotionTraj_DemoStop(void);
 void        MotionTraj_DemoForceIdle(void);
 void        MotionTraj_DemoLatchAbort(uint32_t now);
-void        MotionTraj_DemoSafetyCheck(uint32_t now);
 void        MotionTraj_DemoUpdate(uint32_t now);
 DemoPhase_t MotionTraj_GetDemoPhase(void);
 DemoShape_t MotionTraj_GetDemoShape(void);

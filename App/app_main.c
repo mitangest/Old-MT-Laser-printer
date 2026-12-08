@@ -1,13 +1,12 @@
 /**
   ******************************************************************************
   * @file    app_main.c
-  * @brief   应用顶层装配、模块依赖注入与 5 路周期任务注册（纯上位机无按键无屏版）
+  * @brief   应用顶层装配、模块依赖注入与 5 路周期任务注册（无屏无按键无限位纯上位机版）
   ******************************************************************************
   */
 
 #include "app_main.h"
 #include "app_config.h"
-#include "bsp_input.h"
 #include "bsp_led.h"
 #include "bsp_uart_bus.h"
 #include "emm42_ctrl.h"
@@ -26,7 +25,7 @@ static void Task_CommRxPoll(uint32_t now)
     EspLink_ProcessRx(now);
 }
 
-/* 任务 2 (1ms 高频安全)：回零限位响应、长按/GOTO/演示/点动防撞急停、急停重锚定 */
+/* 任务 2 (1ms 高频守护)：急停后编码器重锚定与软件边界保护 */
 static void Task_MotionSafety(uint32_t now)
 {
     Motion_SafetyTick(now);
@@ -60,41 +59,34 @@ void App_Init(void)
     Emm42Motor_InitAll();
     BspLed_BootSelfTest();
 
-    /* 2. X/Y 常闭限位初值采集 */
-    BspInput_Init();
-
-    /* 3. 初始化 ESP32 文本通信协议与遥测模块 */
+    /* 2. 初始化 ESP32 文本通信协议与遥测模块 */
     EspLink_Init();
     Telemetry_Init();
 
-    /* 4. 初始化统一运动状态机仲裁器并注入事件/遥测钩子 */
+    /* 3. 初始化统一运动状态机仲裁器并注入事件/遥测钩子 */
     MotionHooks_t motion_hooks = {
         .notify_event  = EspLink_SendEvent,
         .notify_urgent = Telemetry_RequestUrgent
     };
     Motion_Init(&motion_hooks);
 
-    /* 5. 预读三路电机真实细分配置 */
+    /* 4. 预读三路电机真实细分配置 */
     (void)Emm42Motor_ReadConfig(MOTOR_1);
     (void)Emm42Motor_ReadConfig(MOTOR_2);
     (void)Emm42Motor_ReadConfig(MOTOR_3);
     HAL_Delay(15U);
     Emm42Motor_ProcessAllRx(HAL_GetTick());
 
-    /* 6. 启动上电自动 XY 双轴精校并向 ESP32 上报 App 就绪事件 */
-    Motion_StartBootHoming(HAL_GetTick());
+    /* 5. 向 ESP32 上报 App 就绪事件（无限位开关，上电直接待机 IDLE，由上位机点动并执行 XY_ZERO 标定软件原点） */
     EspLink_SendEvent("BOOT", "APP_READY,VER=" APP_FW_VERSION_STR);
 
-    /* 7. 初始化调度器并按分层频率注册 5 项协作式任务 */
+    /* 6. 初始化调度器并按分层频率注册 5 项协作式任务 */
     Scheduler_Init();
     (void)Scheduler_Register("rx_poll",   Task_CommRxPoll,    0U);
     (void)Scheduler_Register("safety",    Task_MotionSafety,  1U);
     (void)Scheduler_Register("motion",    Task_MotionControl, 10U);
     (void)Scheduler_Register("keepalive", Task_KeepAlive,     500U);
     (void)Scheduler_Register("telemetry", Task_Telemetry,     25U);
-
-    /* 8. 启动 TIM6 1ms 限位滤波定时中断 */
-    BspInput_StartTimer();
 }
 
 void App_Loop(void)
