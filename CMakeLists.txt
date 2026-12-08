@@ -37,13 +37,15 @@ add_executable(${CMAKE_PROJECT_NAME})
 add_subdirectory(cmake/stm32cubemx)
 
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
-    # 共享分区、CRC 与 OTA 协议层 (Shared)
+    # 共享分区、CRC、USB PHY 与 OTA 协议层 (Shared)
     Shared/crc_util.c
     Shared/boot_shared.c
+    Shared/usb_phy_util.c
 
     # 板级驱动层 (BSP)
     BSP/bsp_led.c
     BSP/bsp_uart_bus.c
+    BSP/bsp_usb_cdc.c
 
     # 器件驱动层 (Components)
     Components/emm42_proto.c
@@ -108,10 +110,14 @@ add_executable(${BOOT_TARGET}
     Bootloader/Src/boot_main.c
     Bootloader/Src/boot_it.c
     Bootloader/Src/boot_uart.c
+    Bootloader/Src/boot_usb.c
+    Bootloader/Src/boot_usb_desc.c
     Bootloader/Src/boot_flash.c
     Bootloader/Src/boot_ota.c
     Shared/crc_util.c
     Shared/boot_shared.c
+    Shared/usb_phy_util.c
+    USB_DEVICE/Target/usbd_conf.c
     Core/Src/syscalls.c
     Core/Src/sysmem.c
     startup_stm32f407xx.s
@@ -138,6 +144,7 @@ target_link_options(${BOOT_TARGET} PRIVATE
 
 target_link_libraries(${BOOT_TARGET}
     STM32_Drivers
+    USB_Device_Library
     stm32cubemx
 )
 

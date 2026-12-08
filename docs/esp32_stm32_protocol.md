@@ -8,12 +8,13 @@
 
 ## 1. 物理层连接与双模式概览
 
-### 1.1 硬件串口连接
+### 1.1 硬件连接与双通道支持（USB CDC + USART2）
 
-| 信号 | STM32F407VGT6 引脚 | ESP32-B 引脚 | 说明 |
+| 通道 | STM32F407VGT6 引脚 | 上位机侧 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **STM32 TX → ESP32 RX** | `PD5` (`USART2_TX`) | `GPIO26` (`UART2_RX`) | 3.3 V TTL 逻辑电平 |
-| **STM32 RX ← ESP32 TX** | `PD6` (`USART2_RX`) | `GPIO27` (`UART2_TX`) | 3.3 V TTL 逻辑电平 |
+| **USB CDC（全 USB 主通道）** | `PA11` (`USB_DM`)、`PA12` (`USB_DP`) | RDK X5 USB 口（App=`0483:5740` `/dev/mt_laser`，Bootloader=`0483:5741` `/dev/mt_laser_boot`） | USB 2.0 FS 12 Mbps，Linux 免驱 `cdc_acm`，App/Bootloader 均支持 |
+| **STM32 TX → 对端 RX** | `PD5` (`USART2_TX`) | `RX`（如 ESP32 `GPIO26`） | 3.3 V TTL 备用串口通道（并行兼容） |
+| **STM32 RX ← 对端 TX** | `PD6` (`USART2_RX`) | `TX`（如 ESP32 `GPIO27`） | 3.3 V TTL 备用串口通道 |
 | **GND** | `GND` | `GND` | 必须共地 |
 
 - **默认通信参数**：`115200 bps, 8N1`，无硬件流控。
@@ -95,8 +96,8 @@ uint8_t calc_xor(const char *payload, size_t len) {
 | 命令 (`<OP>[=<ARGS>]`) | 参数说明 | 默认应答行为 | 功能说明 |
 | :--- | :--- | :--- | :--- |
 | `PING` | 无 | 必回 `ACK,UPTIME=<ms>` | 链路保活与探活 |
-| `VER` | 无 | 必回 `ACK,FW=2.1.0,PROTO=2` | 查询 App 版本与文本协议版本 |
-| `INFO` | 无 | 必回 `ACK,HW=...,FW=...,PROTO=...,BL=1,LIM=0,MAX_X=...,MAX_Y=...,APP_ADDR=0x08010000` | 查询硬件与行程能力（`LIM=0` 表示无硬件限位开关） |
+| `VER` | 无 | 必回 `ACK,FW=2.2.0,PROTO=2` | 查询 App 版本与文本协议版本 |
+| `INFO` | 无 | 必回 `ACK,HW=...,FW=2.2.0,PROTO=2,BL=1,USB=1,LIM=0,MAX_X=...,MAX_Y=...,APP_ADDR=0x08010000` | 查询硬件与能力（`USB=1` 表示已启用全 USB CDC，`LIM=0` 无硬件限位） |
 | `TEL=ON\|OFF\|NOW` | `ON`/`1`, `OFF`/`0`, `NOW` | 必回 `ACK`（`NOW` 额外立即发一帧 `$TEL`） | 开关周期遥测，或立即拉取一帧 |
 | `OTA_ENTER` 或 `OTA_ENTER=<baud>`（别名 `BOOT`） | 可选波特率：`115200`/`230400`/`460800`/`921600`（默认 `115200`） | 急停三电机 → 回 `ACK` + `$EVT,OTA_REBOOT,ENTERING_BL` → 软复位进入 Bootloader | **进入远程固件升级模式** |
 | `ESTOP` | 无 | 必回 `ACK` + `$EVT,ESTOP,REMOTE` | 全局三电机最高优先级插队急停 |
@@ -165,7 +166,7 @@ $EVT,<event_code>,<detail>*CS\r\n
 
 | `event_code` | 常见 `detail` | 触发场景 |
 | :--- | :--- | :--- |
-| `BOOT` | `APP_READY,VER=2.1.0` | App 上电（或 OTA 升级重启）初始化完成后立即上报（直接进入 `IDLE` 待机） |
+| `BOOT` | `APP_READY,VER=2.2.0` | App 上电、OTA 重启或 USB CDC 打开端口 (`DTR=1`) 时立即上报（直接进入 `IDLE` 待机） |
 | `OTA_REBOOT` | `ENTERING_BL` | 收到 `OTA_ENTER` 即将软复位进入 Bootloader |
 | `ORIGIN_SET` | `XY` / `X` / `Y` / `ALL` | 已将当前位置设为软件原点并激活对应轴 `[0..MAX]` 软件限位 |
 | `ORIGIN_CLEARED` | `XY` | 已清除软件原点标定标志，解除软件限位以便自由移动 |

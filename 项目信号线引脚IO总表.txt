@@ -33,15 +33,18 @@
     - 电机 V+ / GND   ---> 接 12V ~ 24V 直流动力电源正负极。
 
 
-2. ESP32-B 蓝牙无线桥接串口（USART2, 115200, 8N1, 全双工 DMA）
+2. 上位机通信接口（原生 USB_OTG_FS CDC 主通道 + USART2 备用串口）
 +----------+--------------+-------------------+------------+--------------------------------------------+
 | MCU 引脚 | 代码宏名称   | 外设 / DMA 映射   | 信号方向   | 对端设备接线说明                           |
 +----------+--------------+-------------------+------------+--------------------------------------------+
-| PD5      | ESP_UART_TX  | USART2_TX (AF7)   | STM32 发出 | 接 ESP32-B 的 G26 (GPIO26 / UART2_RX)      |
-| PD6      | ESP_UART_RX  | USART2_RX (AF7)   | STM32 接收 | 接 ESP32-B 的 G27 (GPIO27 / UART2_TX)      |
-|          |              | RX:DMA1_S5_C4     | TX:DMA1_S6_C4 | 512B RX Circular / 512B TX 队列         |
+| PA11     | USB_OTG_FS_DM| USB_OTG_FS (AF10) | 双向差分   | 板载 Type-C 口直连 RDK X5 USB（D-）        |
+| PA12     | USB_OTG_FS_DP| USB_OTG_FS (AF10) | 双向差分   | 板载 Type-C 口直连 RDK X5 USB（D+）        |
+|          |              | App:0483:5740     | BL:0483:5741 | Linux 免驱 cdc_acm (/dev/mt_laser[_boot]) |
+| PD5      | ESP_UART_TX  | USART2_TX (AF7)   | STM32 发出 | 备用串口 TX（115200 8N1，DMA1_S6_C4）      |
+| PD6      | ESP_UART_RX  | USART2_RX (AF7)   | STM32 接收 | 备用串口 RX（115200 8N1，DMA1_S5_C4）      |
 +----------+--------------+-------------------+------------+--------------------------------------------+
-  * 共地与供电：STM32 GND <---> ESP32-B GND 必须共地；ESP32-B 通过 5V/VIN（推荐）或 3V3 供电。
+  * 供电注意：开发板 USB_IN_+5V 与排针 PIN_IN_+5V 直连无防倒灌二极管，USB 连 RDK X5 时请由 USB 供电、
+    勿同时接外部 5V 排针（电机 24V 动力电仅接电机 2P 电源口并与主板共 GND）。
 
 
 3. 0.96 寸 OLED 显示屏（已移除，PB8 / PB9 释放为备用 IO）
@@ -74,6 +77,8 @@
 
 二、STM32F407VGT6 按端口号（PA ~ PH）排序速查表
 ----------------------------------------------------------------------------------------
+  PA11  -> USB_OTG_FS_DM （原生 Type-C USB D-，直连 RDK X5）
+  PA12  -> USB_OTG_FS_DP （原生 Type-C USB D+，直连 RDK X5）
   PA13  -> SWDIO         （SWD 下载调试数据线）
   PA14  -> SWCLK         （SWD 下载调试时钟线）
   PA15  -> LED_G         （板载绿色状态指示灯）

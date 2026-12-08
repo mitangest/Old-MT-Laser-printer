@@ -15,6 +15,7 @@
 #include "boot_ota.h"
 #include "boot_shared.h"
 #include "boot_uart.h"
+#include "boot_usb.h"
 #include "stm32f4xx_hal.h"
 
 #define BOOT_HANDSHAKE_WINDOW_MS    250UL
@@ -23,6 +24,15 @@
 /* Bootloader 自身仅使用状态灯 LED_G (PA15) */
 #define BOOT_LED_PORT               GPIOA
 #define BOOT_LED_PIN                GPIO_PIN_15
+
+/* USB_DEVICE/Target/usbd_conf.c 引用的故障钩子 */
+void Error_Handler(void)
+{
+    NVIC_SystemReset();
+    for (;;)
+    {
+    }
+}
 
 static void BootClock_Config(void)
 {
@@ -40,7 +50,7 @@ static void BootClock_Config(void)
     osc.PLL.PLLM       = 4;
     osc.PLL.PLLN       = 168;
     osc.PLL.PLLP       = RCC_PLLP_DIV2;
-    osc.PLL.PLLQ       = 4;
+    osc.PLL.PLLQ       = 7; /* 336MHz / 7 = 精确 48.000 MHz 供 USB_OTG_FS 使用 */
     if (HAL_RCC_OscConfig(&osc) != HAL_OK)
     {
         return;
@@ -172,7 +182,11 @@ int main(void)
         BootOta_SendReadyEvent();
     }
 
-    /* 停留在 Bootloader 等待并执行 ESP32 二进制 OTA 升级 */
+    /* 确认停留在 Bootloader 后启动 USB CDC (VID=0x0483, PID=0x5741 -> /dev/mt_laser_boot)
+     * 正常冷启动直接跳转 App 时不枚举 USB，避免主机端二次枚举抖动 */
+    BootUsb_Init();
+
+    /* 停留在 Bootloader 等待并执行 USB CDC / USART2 二进制 OTA 升级 */
     uint32_t last_beacon_ms = HAL_GetTick();
     uint32_t last_led_ms    = last_beacon_ms;
 
@@ -183,7 +197,8 @@ int main(void)
 
         if (BootOta_IsRebootRequested() != 0U)
         {
-            HAL_Delay(15U);
+            HAL_Delay(30U);
+            BootUsb_DeInit();
             NVIC_SystemReset();
         }
 

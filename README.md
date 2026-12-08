@@ -69,7 +69,8 @@ MT-Laser-printer/
 | **电机 1（CoreXY A）** | `PB6` (TX), `PB7` (RX) | `USART1` (AF7) | 115200 8N1；RX `DMA2_S2_C4` (Circ 128B) / TX `DMA2_S7_C4` (Norm 128B 队列) |
 | **电机 2（CoreXY B）** | `PB10` (TX), `PC11` (RX) | `USART3` (AF7) | 115200 8N1；RX `DMA1_S1_C4` (Circ 128B) / TX `DMA1_S3_C4` (Norm 128B 队列) |
 | **电机 3（Z 轴丝杆）** | `PC12` (TX), `PD2` (RX) | `UART5` (AF8) | 115200 8N1；RX `DMA1_S0_C4` (Circ 128B) / TX `DMA1_S7_C4` (Norm 128B 队列) |
-| **ESP32-B 无线桥接 / OTA** | `PD5` (TX), `PD6` (RX) | `USART2` (AF7) | 115200 8N1（OTA 可提速至 921600）；RX `DMA1_S5_C4` (Circ 512B) / TX `DMA1_S6_C4` (Norm 512B) |
+| **RDK X5 上位机 / OTA (主)** | `PA11` (`USB_DM`), `PA12` (`USB_DP`) | `USB_OTG_FS` (CDC) | 12 Mbps 全速 USB（`PLLQ=7` 48 MHz）；App=`0483:5740` (`/dev/mt_laser`) / Bootloader=`0483:5741` (`/dev/mt_laser_boot`) |
+| **上位机备用串口 / OTA** | `PD5` (TX), `PD6` (RX) | `USART2` (AF7) | 115200 8N1（并行兼容，OTA 可提速至 921600）；RX `DMA1_S5_C4` / TX `DMA1_S6_C4` |
 | **状态灯 & 调试口** | `PA15` (`LED_G`), `PA13` (`SWDIO`), `PA14` (`SWCLK`), `PH0/PH1` (8MHz HSE) | GPIO / SWD / RCC | App 上电双闪；Bootloader 待机 5 Hz / 写片 12.5 Hz 闪烁 |
 | **空闲备用 IO** | `PA5~PA7`, `PB0~PB1`, `PB3~PB5`, `PB8~PB9`, `PB11~PB13`, `PC4~PC7`, `PD0~PD1`, `PD3~PD4`, `PE2` | 未占用（共 22 根） | 预留用于激光 PWM 调功、安全联锁等扩展（原 OLED、按键与限位引脚均已释放） |
 
@@ -111,8 +112,8 @@ cube-cmake --build --preset Release
 
 | 目标镜像 | Flash 占用（Release / Debug） | 分区上限 | RAM 占用 |
 | :--- | :--- | ---: | ---: |
-| **Bootloader** (`0x08000000`) | **9,912 B (20.17%)** / 17,228 B (35.05%) | 48 KB | 7,472 B (5.70%) |
-| **App 主固件** (`0x08010000`) | **43,812 B (4.46%)** / 68,256 B (6.94%) | 960 KB | 10,984 B (8.38%) |
+| **Bootloader** (`0x08000000`, 含 USB CDC + UART2) | **20,944 B (42.61%)** / 40,784 B (82.98%) | 48 KB | 14,064 B (10.74%) |
+| **App 主固件** (`0x08010000`, 含 USB CDC + UART2) | **51,084 B (5.20%)** / 85,340 B (8.68%) | 960 KB | 22,208 B (16.95%) |
 
 ### 3. VS Code 一键烧录与单步调试
 

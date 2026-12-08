@@ -8,6 +8,7 @@
 #include "telemetry.h"
 #include "app_config.h"
 #include "bsp_uart_bus.h"
+#include "bsp_usb_cdc.h"
 #include "corexy_kinematics.h"
 #include "esp_link.h"
 #include "motion_manager.h"
@@ -179,7 +180,7 @@ void Telemetry_Tick(uint32_t now)
     {
         return;
     }
-    if (BspUart_IsTxReady(BSP_UART_ESP) == 0U)
+    if ((BspUart_IsTxReady(BSP_UART_ESP) == 0U) && (BspUsbCdc_IsTxReady() == 0U))
     {
         return;
     }

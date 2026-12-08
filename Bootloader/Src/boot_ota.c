@@ -8,12 +8,20 @@
 #include "boot_ota.h"
 #include "boot_flash.h"
 #include "boot_uart.h"
+#include "boot_usb.h"
 #include "crc_util.h"
 #include "stm32f4xx_hal.h"
 #include <string.h>
 
 #define OTA_INTER_BYTE_TIMEOUT_MS   200UL
 #define OTA_BAUD_REVERT_TIMEOUT_MS  3500UL
+
+typedef enum
+{
+    OTA_CH_ALL  = 0,
+    OTA_CH_USB  = 1,
+    OTA_CH_UART = 2
+} OtaCh_t;
 
 typedef enum
 {
@@ -39,15 +47,22 @@ typedef enum
 
 typedef struct
 {
-    /* 帧接收状态 */
-    RxParseState_t    rx_state;
-    uint32_t          rx_last_byte_ms;
-    uint8_t           rx_hdr[6]; /* VER, CMD, SEQ_LO, SEQ_HI, LEN_LO, LEN_HI */
-    uint8_t           rx_payload[OTA_MAX_PAYLOAD_SIZE];
-    uint16_t          rx_seq;
-    uint16_t          rx_len;
-    uint16_t          rx_pos;
-    uint16_t          rx_crc;
+    RxParseState_t rx_state;
+    uint32_t       rx_last_byte_ms;
+    uint8_t        rx_hdr[6]; /* VER, CMD, SEQ_LO, SEQ_HI, LEN_LO, LEN_HI */
+    uint8_t        rx_payload[OTA_MAX_PAYLOAD_SIZE];
+    uint16_t       rx_seq;
+    uint16_t       rx_len;
+    uint16_t       rx_pos;
+    uint16_t       rx_crc;
+} OtaRxParser_t;
+
+typedef struct
+{
+    /* 双传输通道独立帧解析器（USB CDC + USART2 互不干扰） */
+    OtaRxParser_t     usb_rx;
+    OtaRxParser_t     uart_rx;
+    OtaCh_t           reply_ch;
 
     /* 会话状态 */
     OtaSessionState_t session;
@@ -67,7 +82,7 @@ typedef struct
     uint16_t          last_len;
     uint8_t           has_last_chunk;
 
-    /* 高速波特率未确认自动回退看门狗 */
+    /* 高速波特率未确认自动回退看门狗（仅串口模式生效） */
     uint32_t          baud_revert_deadline;
 } OtaCtx_t;
 
@@ -82,7 +97,7 @@ static uint8_t IsSupportedBaud(uint32_t baud)
             (baud == 460800UL) || (baud == 921600UL)) ? 1U : 0U;
 }
 
-static void SendFrame(uint8_t cmd, uint16_t seq, const void *payload, uint16_t len)
+static void SendFrameToChannel(OtaCh_t ch, uint8_t cmd, uint16_t seq, const void *payload, uint16_t len)
 {
     if ((uint32_t)len > (sizeof(s_tx_frame) - OTA_FRAME_OVERHEAD))
     {
@@ -107,7 +122,15 @@ static void SendFrame(uint8_t cmd, uint16_t seq, const void *payload, uint16_t l
     s_tx_frame[8U + len] = (uint8_t)(crc & 0xFFU);
     s_tx_frame[9U + len] = (uint8_t)(crc >> 8);
 
-    BootUart_Send(s_tx_frame, (uint16_t)(OTA_FRAME_OVERHEAD + len));
+    uint16_t total = (uint16_t)(OTA_FRAME_OVERHEAD + len);
+    if ((ch == OTA_CH_USB) || (ch == OTA_CH_ALL))
+    {
+        BootUsb_Send(s_tx_frame, total);
+    }
+    if ((ch == OTA_CH_UART) || (ch == OTA_CH_ALL))
+    {
+        BootUart_Send(s_tx_frame, total);
+    }
 }
 
 static void SendAck(uint16_t seq, uint8_t orig_cmd, const void *extra, uint16_t extra_len)
@@ -126,7 +149,7 @@ static void SendAck(uint16_t seq, uint8_t orig_cmd, const void *extra, uint16_t 
     {
         memcpy(&buf[sizeof(hdr)], extra, extra_len);
     }
-    SendFrame((uint8_t)OTA_RSP_ACK, seq, buf, (uint16_t)(sizeof(hdr) + extra_len));
+    SendFrameToChannel(s_ota.reply_ch, (uint8_t)OTA_RSP_ACK, seq, buf, (uint16_t)(sizeof(hdr) + extra_len));
 }
 
 static void SendNack(uint16_t seq, uint8_t orig_cmd, OtaErr_t err, uint32_t detail)
@@ -135,7 +158,7 @@ static void SendNack(uint16_t seq, uint8_t orig_cmd, OtaErr_t err, uint32_t deta
     nack.orig_cmd = orig_cmd;
     nack.err_code = (uint8_t)err;
     nack.detail   = detail;
-    SendFrame((uint8_t)OTA_RSP_NACK, seq, &nack, (uint16_t)sizeof(nack));
+    SendFrameToChannel(s_ota.reply_ch, (uint8_t)OTA_RSP_NACK, seq, &nack, (uint16_t)sizeof(nack));
 }
 
 static void FillInfoPayload(OtaInfoPayload_t *info)
@@ -372,11 +395,14 @@ static void HandleValidFrame(uint8_t cmd, uint16_t seq, const uint8_t *payload, 
         }
 
         SendAck(seq, cmd, &req, (uint16_t)sizeof(req));
-        HAL_Delay(10U);
-        BootUart_SetBaudrate(req.baudrate);
-        if (req.baudrate != 115200UL)
+        if (s_ota.reply_ch == OTA_CH_UART)
         {
-            s_ota.baud_revert_deadline = now + OTA_BAUD_REVERT_TIMEOUT_MS;
+            HAL_Delay(10U);
+            BootUart_SetBaudrate(req.baudrate);
+            if (req.baudrate != 115200UL)
+            {
+                s_ota.baud_revert_deadline = now + OTA_BAUD_REVERT_TIMEOUT_MS;
+            }
         }
         break;
     }
@@ -389,9 +415,146 @@ static void HandleValidFrame(uint8_t cmd, uint16_t seq, const uint8_t *payload, 
 
 /* ======================== 对外接口 ======================== */
 
+static void FeedParserByte(OtaRxParser_t *rx, OtaCh_t ch, uint8_t b, uint32_t now)
+{
+    rx->rx_last_byte_ms = now;
+
+    switch (rx->rx_state)
+    {
+    case RX_WAIT_SOF0:
+        if (b == OTA_FRAME_SOF0)
+        {
+            rx->rx_state = RX_WAIT_SOF1;
+        }
+        break;
+
+    case RX_WAIT_SOF1:
+        if (b == OTA_FRAME_SOF1)
+        {
+            rx->rx_state = RX_WAIT_VER;
+        }
+        else if (b != OTA_FRAME_SOF0)
+        {
+            rx->rx_state = RX_WAIT_SOF0;
+        }
+        break;
+
+    case RX_WAIT_VER:
+        if (b == OTA_PROTO_VERSION)
+        {
+            rx->rx_hdr[0] = b;
+            rx->rx_state  = RX_WAIT_CMD;
+        }
+        else
+        {
+            rx->rx_state = (b == OTA_FRAME_SOF0) ? RX_WAIT_SOF1 : RX_WAIT_SOF0;
+        }
+        break;
+
+    case RX_WAIT_CMD:
+        rx->rx_hdr[1] = b;
+        rx->rx_state  = RX_WAIT_SEQ0;
+        break;
+
+    case RX_WAIT_SEQ0:
+        rx->rx_hdr[2] = b;
+        rx->rx_seq    = b;
+        rx->rx_state  = RX_WAIT_SEQ1;
+        break;
+
+    case RX_WAIT_SEQ1:
+        rx->rx_hdr[3] = b;
+        rx->rx_seq   |= (uint16_t)((uint16_t)b << 8);
+        rx->rx_state  = RX_WAIT_LEN0;
+        break;
+
+    case RX_WAIT_LEN0:
+        rx->rx_hdr[4] = b;
+        rx->rx_len    = b;
+        rx->rx_state  = RX_WAIT_LEN1;
+        break;
+
+    case RX_WAIT_LEN1:
+        rx->rx_hdr[5] = b;
+        rx->rx_len   |= (uint16_t)((uint16_t)b << 8);
+        if (rx->rx_len > OTA_MAX_PAYLOAD_SIZE)
+        {
+            s_ota.reply_ch = ch;
+            SendNack(rx->rx_seq, rx->rx_hdr[1], OTA_ERR_BAD_LEN, rx->rx_len);
+            s_ota.reply_ch = OTA_CH_ALL;
+            rx->rx_state   = RX_WAIT_SOF0;
+        }
+        else if (rx->rx_len == 0U)
+        {
+            rx->rx_state = RX_WAIT_CRC0;
+        }
+        else
+        {
+            rx->rx_pos   = 0U;
+            rx->rx_state = RX_WAIT_PAYLOAD;
+        }
+        break;
+
+    case RX_WAIT_PAYLOAD:
+        rx->rx_payload[rx->rx_pos++] = b;
+        if (rx->rx_pos >= rx->rx_len)
+        {
+            rx->rx_state = RX_WAIT_CRC0;
+        }
+        break;
+
+    case RX_WAIT_CRC0:
+        rx->rx_crc   = b;
+        rx->rx_state = RX_WAIT_CRC1;
+        break;
+
+    case RX_WAIT_CRC1:
+    {
+        rx->rx_crc  |= (uint16_t)((uint16_t)b << 8);
+        rx->rx_state = RX_WAIT_SOF0;
+
+        /* 计算 VER..PAYLOAD 的流式 CRC16-CCITT */
+        uint16_t crc = 0xFFFFU;
+        for (uint16_t i = 0U; i < 6U; i++)
+        {
+            crc ^= (uint16_t)((uint16_t)rx->rx_hdr[i] << 8);
+            for (uint8_t bit = 0U; bit < 8U; bit++)
+            {
+                crc = ((crc & 0x8000U) != 0U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
+            }
+        }
+        for (uint16_t i = 0U; i < rx->rx_len; i++)
+        {
+            crc ^= (uint16_t)((uint16_t)rx->rx_payload[i] << 8);
+            for (uint8_t bit = 0U; bit < 8U; bit++)
+            {
+                crc = ((crc & 0x8000U) != 0U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
+            }
+        }
+
+        s_ota.reply_ch = ch;
+        if (crc != rx->rx_crc)
+        {
+            SendNack(rx->rx_seq, rx->rx_hdr[1], OTA_ERR_CRC, crc);
+        }
+        else
+        {
+            HandleValidFrame(rx->rx_hdr[1], rx->rx_seq, rx->rx_payload, rx->rx_len, now);
+        }
+        s_ota.reply_ch = OTA_CH_ALL;
+        break;
+    }
+
+    default:
+        rx->rx_state = RX_WAIT_SOF0;
+        break;
+    }
+}
+
 void BootOta_Init(BootReason_t enter_reason, uint8_t app_valid, uint32_t cur_app_ver, uint8_t arm_baud_revert)
 {
     memset(&s_ota, 0, sizeof(s_ota));
+    s_ota.reply_ch     = OTA_CH_ALL;
     s_ota.enter_reason = enter_reason;
     s_ota.app_valid    = app_valid;
     s_ota.cur_app_ver  = cur_app_ver;
@@ -405,157 +568,38 @@ void BootOta_SendReadyEvent(void)
 {
     OtaInfoPayload_t info;
     FillInfoPayload(&info);
-    SendFrame((uint8_t)OTA_EVT_READY, 0U, &info, (uint16_t)sizeof(info));
+    SendFrameToChannel(OTA_CH_ALL, (uint8_t)OTA_EVT_READY, 0U, &info, (uint16_t)sizeof(info));
 }
 
 void BootOta_Poll(uint32_t now)
 {
-    /* 高速波特率未握手确认超时 -> 自动回退 115200 防止失联 */
+    /* 高速波特率未握手确认超时 -> 自动回退 115200 防止串口失联 */
     if ((s_ota.baud_revert_deadline != 0UL) && ((int32_t)(now - s_ota.baud_revert_deadline) >= 0))
     {
         s_ota.baud_revert_deadline = 0UL;
-        s_ota.rx_state             = RX_WAIT_SOF0;
+        s_ota.uart_rx.rx_state     = RX_WAIT_SOF0;
         BootUart_SetBaudrate(115200UL);
         BootOta_SendReadyEvent();
     }
 
     /* 帧内字节间隔超时自动复位解析器 */
-    if ((s_ota.rx_state != RX_WAIT_SOF0) && ((now - s_ota.rx_last_byte_ms) >= OTA_INTER_BYTE_TIMEOUT_MS))
+    if ((s_ota.usb_rx.rx_state != RX_WAIT_SOF0) && ((now - s_ota.usb_rx.rx_last_byte_ms) >= OTA_INTER_BYTE_TIMEOUT_MS))
     {
-        s_ota.rx_state = RX_WAIT_SOF0;
+        s_ota.usb_rx.rx_state = RX_WAIT_SOF0;
+    }
+    if ((s_ota.uart_rx.rx_state != RX_WAIT_SOF0) && ((now - s_ota.uart_rx.rx_last_byte_ms) >= OTA_INTER_BYTE_TIMEOUT_MS))
+    {
+        s_ota.uart_rx.rx_state = RX_WAIT_SOF0;
     }
 
     uint8_t b = 0U;
+    while (BootUsb_ReadByte(&b) != 0U)
+    {
+        FeedParserByte(&s_ota.usb_rx, OTA_CH_USB, b, now);
+    }
     while (BootUart_ReadByte(&b) != 0U)
     {
-        s_ota.rx_last_byte_ms = now;
-
-        switch (s_ota.rx_state)
-        {
-        case RX_WAIT_SOF0:
-            if (b == OTA_FRAME_SOF0)
-            {
-                s_ota.rx_state = RX_WAIT_SOF1;
-            }
-            break;
-
-        case RX_WAIT_SOF1:
-            if (b == OTA_FRAME_SOF1)
-            {
-                s_ota.rx_state = RX_WAIT_VER;
-            }
-            else if (b != OTA_FRAME_SOF0)
-            {
-                s_ota.rx_state = RX_WAIT_SOF0;
-            }
-            break;
-
-        case RX_WAIT_VER:
-            if (b == OTA_PROTO_VERSION)
-            {
-                s_ota.rx_hdr[0] = b;
-                s_ota.rx_state  = RX_WAIT_CMD;
-            }
-            else
-            {
-                s_ota.rx_state = (b == OTA_FRAME_SOF0) ? RX_WAIT_SOF1 : RX_WAIT_SOF0;
-            }
-            break;
-
-        case RX_WAIT_CMD:
-            s_ota.rx_hdr[1] = b;
-            s_ota.rx_state  = RX_WAIT_SEQ0;
-            break;
-
-        case RX_WAIT_SEQ0:
-            s_ota.rx_hdr[2] = b;
-            s_ota.rx_seq    = b;
-            s_ota.rx_state  = RX_WAIT_SEQ1;
-            break;
-
-        case RX_WAIT_SEQ1:
-            s_ota.rx_hdr[3] = b;
-            s_ota.rx_seq   |= (uint16_t)((uint16_t)b << 8);
-            s_ota.rx_state  = RX_WAIT_LEN0;
-            break;
-
-        case RX_WAIT_LEN0:
-            s_ota.rx_hdr[4] = b;
-            s_ota.rx_len    = b;
-            s_ota.rx_state  = RX_WAIT_LEN1;
-            break;
-
-        case RX_WAIT_LEN1:
-            s_ota.rx_hdr[5] = b;
-            s_ota.rx_len   |= (uint16_t)((uint16_t)b << 8);
-            if (s_ota.rx_len > OTA_MAX_PAYLOAD_SIZE)
-            {
-                SendNack(s_ota.rx_seq, s_ota.rx_hdr[1], OTA_ERR_BAD_LEN, s_ota.rx_len);
-                s_ota.rx_state = RX_WAIT_SOF0;
-            }
-            else if (s_ota.rx_len == 0U)
-            {
-                s_ota.rx_state = RX_WAIT_CRC0;
-            }
-            else
-            {
-                s_ota.rx_pos   = 0U;
-                s_ota.rx_state = RX_WAIT_PAYLOAD;
-            }
-            break;
-
-        case RX_WAIT_PAYLOAD:
-            s_ota.rx_payload[s_ota.rx_pos++] = b;
-            if (s_ota.rx_pos >= s_ota.rx_len)
-            {
-                s_ota.rx_state = RX_WAIT_CRC0;
-            }
-            break;
-
-        case RX_WAIT_CRC0:
-            s_ota.rx_crc   = b;
-            s_ota.rx_state = RX_WAIT_CRC1;
-            break;
-
-        case RX_WAIT_CRC1:
-        {
-            s_ota.rx_crc  |= (uint16_t)((uint16_t)b << 8);
-            s_ota.rx_state = RX_WAIT_SOF0;
-
-            /* 计算 VER..PAYLOAD 的流式 CRC16-CCITT */
-            uint16_t crc = 0xFFFFU;
-            for (uint16_t i = 0U; i < 6U; i++)
-            {
-                crc ^= (uint16_t)((uint16_t)s_ota.rx_hdr[i] << 8);
-                for (uint8_t bit = 0U; bit < 8U; bit++)
-                {
-                    crc = ((crc & 0x8000U) != 0U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
-                }
-            }
-            for (uint16_t i = 0U; i < s_ota.rx_len; i++)
-            {
-                crc ^= (uint16_t)((uint16_t)s_ota.rx_payload[i] << 8);
-                for (uint8_t bit = 0U; bit < 8U; bit++)
-                {
-                    crc = ((crc & 0x8000U) != 0U) ? (uint16_t)((crc << 1) ^ 0x1021U) : (uint16_t)(crc << 1);
-                }
-            }
-
-            if (crc != s_ota.rx_crc)
-            {
-                SendNack(s_ota.rx_seq, s_ota.rx_hdr[1], OTA_ERR_CRC, crc);
-            }
-            else
-            {
-                HandleValidFrame(s_ota.rx_hdr[1], s_ota.rx_seq, s_ota.rx_payload, s_ota.rx_len, now);
-            }
-            break;
-        }
-
-        default:
-            s_ota.rx_state = RX_WAIT_SOF0;
-            break;
-        }
+        FeedParserByte(&s_ota.uart_rx, OTA_CH_UART, b, now);
     }
 }
 

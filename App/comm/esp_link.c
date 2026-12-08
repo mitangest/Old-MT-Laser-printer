@@ -10,6 +10,7 @@
 #include "app_types.h"
 #include "boot_shared.h"
 #include "bsp_uart_bus.h"
+#include "bsp_usb_cdc.h"
 #include "motion_manager.h"
 #include "telemetry.h"
 #include <ctype.h>
@@ -17,6 +18,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef enum
+{
+    HOST_CH_ALL  = 0,
+    HOST_CH_USB  = 1,
+    HOST_CH_UART = 2
+} HostCh_t;
+
+typedef struct
+{
+    char     buf[ESP_LINE_MAX_LEN];
+    uint16_t len;
+    uint32_t last_rx_ms;
+} HostLineRx_t;
 
 typedef void (*EspCmdHandler_t)(uint32_t seq, const char *arg, uint32_t now);
 
@@ -28,12 +43,12 @@ typedef struct
     EspCmdHandler_t handler;
 } EspCmdRoute_t;
 
-static char     s_line_buf[ESP_LINE_MAX_LEN];
-static char     s_upper_buf[ESP_LINE_MAX_LEN];
-static char     s_frame_tx_buf[256];
-static char     s_resp_body_buf[224];
-static uint16_t s_line_len        = 0U;
-static uint32_t s_last_rx_byte_ms = 0U;
+static HostLineRx_t s_usb_rx;
+static HostLineRx_t s_uart_rx;
+static HostCh_t     s_reply_ch = HOST_CH_ALL;
+static char         s_upper_buf[ESP_LINE_MAX_LEN];
+static char         s_frame_tx_buf[256];
+static char         s_resp_body_buf[224];
 
 /* ======================== 底层校验、编帧与辅助解析 ======================== */
 
@@ -142,7 +157,7 @@ static uint8_t IsSupportedOtaBaud(uint32_t baud)
             (baud == 460800UL) || (baud == 921600UL)) ? 1U : 0U;
 }
 
-uint8_t EspLink_SendFrame(const char *payload)
+static uint8_t SendFrameToChannel(HostCh_t ch, const char *payload)
 {
     if ((payload == NULL) || (payload[0] == '\0'))
     {
@@ -162,7 +177,27 @@ uint8_t EspLink_SendFrame(const char *payload)
         return 0U;
     }
 
-    return (BspUart_SendAsyncIT(BSP_UART_ESP, (const uint8_t *)s_frame_tx_buf, (uint16_t)flen) == HAL_OK) ? 1U : 0U;
+    uint8_t sent = 0U;
+    if ((ch == HOST_CH_USB) || (ch == HOST_CH_ALL))
+    {
+        if (BspUsbCdc_SendAsync((const uint8_t *)s_frame_tx_buf, (uint16_t)flen) != 0U)
+        {
+            sent = 1U;
+        }
+    }
+    if ((ch == HOST_CH_UART) || (ch == HOST_CH_ALL))
+    {
+        if (BspUart_SendAsyncIT(BSP_UART_ESP, (const uint8_t *)s_frame_tx_buf, (uint16_t)flen) == HAL_OK)
+        {
+            sent = 1U;
+        }
+    }
+    return sent;
+}
+
+uint8_t EspLink_SendFrame(const char *payload)
+{
+    return SendFrameToChannel(HOST_CH_ALL, payload);
 }
 
 void EspLink_SendAck(uint32_t seq, const char *cmd_name, const char *extra_kv)
@@ -178,7 +213,7 @@ void EspLink_SendAck(uint32_t seq, const char *cmd_name, const char *extra_kv)
         (void)snprintf(s_resp_body_buf, sizeof(s_resp_body_buf), "ACK,%lu,%s",
                        (unsigned long)seq, cname);
     }
-    (void)EspLink_SendFrame(s_resp_body_buf);
+    (void)SendFrameToChannel(s_reply_ch, s_resp_body_buf);
 }
 
 void EspLink_SendNak(uint32_t seq, const char *cmd_name, EspErrCode_t err, const char *reason)
@@ -187,7 +222,7 @@ void EspLink_SendNak(uint32_t seq, const char *cmd_name, EspErrCode_t err, const
     const char *rstr  = (reason != NULL) ? reason : "ERR";
     (void)snprintf(s_resp_body_buf, sizeof(s_resp_body_buf), "NAK,%lu,%s,%u,%s",
                    (unsigned long)seq, cname, (unsigned)err, rstr);
-    (void)EspLink_SendFrame(s_resp_body_buf);
+    (void)SendFrameToChannel(s_reply_ch, s_resp_body_buf);
 }
 
 void EspLink_SendEvent(const char *event_code, const char *detail)
@@ -201,7 +236,7 @@ void EspLink_SendEvent(const char *event_code, const char *detail)
     {
         (void)snprintf(s_resp_body_buf, sizeof(s_resp_body_buf), "EVT,%s", ec);
     }
-    (void)EspLink_SendFrame(s_resp_body_buf);
+    (void)SendFrameToChannel(HOST_CH_ALL, s_resp_body_buf);
 }
 
 static HAL_StatusTypeDef DispatchMotion(const MotionCmd_t *cmd, uint32_t now)
@@ -253,7 +288,7 @@ static void Cmd_Info(uint32_t seq, const char *arg, uint32_t now)
     (void)now;
     char extra[160];
     (void)snprintf(extra, sizeof(extra),
-                   "HW=STM32F407VG,FW=%s,PROTO=%u,BL=1,LIM=0,MAX_X=%.1f,MAX_Y=%.1f,APP_ADDR=0x%08lX",
+                   "HW=STM32F407VG,FW=%s,PROTO=%u,BL=1,USB=1,LIM=0,MAX_X=%.1f,MAX_Y=%.1f,APP_ADDR=0x%08lX",
                    APP_FW_VERSION_STR,
                    (unsigned)ESP_TEXT_PROTO_VER,
                    (double)COREXY_MAX_X_MM,
@@ -313,15 +348,17 @@ static void Cmd_OtaEnter(uint32_t seq, const char *arg, uint32_t now)
     /* 2. 关闭周期遥测，避免重启前夹杂异步遥测帧干扰 ESP32 切换二进制模式 */
     Telemetry_SetEnabled(0U);
 
-    /* 3. 回复确认帧与跳转事件，并等待 USART2 彻底发完 */
+    /* 3. 回复确认帧与跳转事件，并等待 USB CDC 与 USART2 彻底发完 */
     char extra[32];
     (void)snprintf(extra, sizeof(extra), "BAUD=%lu", (unsigned long)req_baud);
     EspLink_SendAck(seq, "OTA_ENTER", extra);
     EspLink_SendEvent("OTA_REBOOT", "ENTERING_BL");
+    (void)BspUsbCdc_FlushTx(100U);
     (void)BspUart_FlushTx(BSP_UART_ESP, 100U);
-    HAL_Delay(15U);
+    HAL_Delay(20U);
 
-    /* 4. 写跨软复位 RAM 信箱并执行系统软复位进入 Bootloader (0x08000000) */
+    /* 4. 停止 USB 并拉低 PA12 40ms 强制 RDK X5 感知断开，随后写信箱软复位进 Bootloader */
+    BspUsbCdc_DeInitForReset(40U);
     BootMailbox_WriteRequest(BOOT_REASON_APP_CMD, req_baud);
     __DSB();
     NVIC_SystemReset();
@@ -875,47 +912,85 @@ static void HandleLine(char *raw_line, uint32_t now)
     EspLink_SendNak(seq, "CMD", ESP_ERR_UNKNOWN_CMD, "UNKNOWN");
 }
 
-/* ======================== 对外生命周期与轮询接口 ======================== */
+/* ======================== 对外生命周期与双通道轮询接口 ======================== */
+
+static void FeedLineRxByte(HostLineRx_t *rx, HostCh_t ch, uint8_t b, uint32_t now)
+{
+    char c = (char)b;
+    rx->last_rx_ms = now;
+
+    if ((c == '\n') || (c == '\r'))
+    {
+        if (rx->len > 0U)
+        {
+            rx->buf[rx->len] = '\0';
+            s_reply_ch = ch;
+            HandleLine(rx->buf, now);
+            s_reply_ch = HOST_CH_ALL;
+            rx->len = 0U;
+        }
+    }
+    else if (rx->len < (ESP_LINE_MAX_LEN - 1U))
+    {
+        rx->buf[rx->len++] = c;
+    }
+    else
+    {
+        rx->len = 0U;
+    }
+}
+
+static void CheckLineRxTimeout(HostLineRx_t *rx, HostCh_t ch, uint32_t now)
+{
+    if ((rx->len > 0U) && ((now - rx->last_rx_ms) >= 60U))
+    {
+        rx->buf[rx->len] = '\0';
+        s_reply_ch = ch;
+        HandleLine(rx->buf, now);
+        s_reply_ch = HOST_CH_ALL;
+        rx->len = 0U;
+    }
+}
 
 void EspLink_Init(void)
 {
-    s_line_len        = 0U;
-    s_last_rx_byte_ms = HAL_GetTick();
+    uint32_t now = HAL_GetTick();
+    memset(&s_usb_rx,  0, sizeof(s_usb_rx));
+    memset(&s_uart_rx, 0, sizeof(s_uart_rx));
+    s_usb_rx.last_rx_ms  = now;
+    s_uart_rx.last_rx_ms = now;
+    s_reply_ch           = HOST_CH_ALL;
 }
 
 void EspLink_ProcessRx(uint32_t now)
 {
-    BspUart_EnsureRxArmed(BSP_UART_ESP);
+    /* 1. 推进 USB CDC 状态机；主机刚连接时推送 BOOT 就绪事件，断连时立即急停点动 */
+    BspUsbCdc_Poll(now);
+    if (BspUsbCdc_ConsumeConnectEvent() != 0U)
+    {
+        EspLink_SendEvent("BOOT", "APP_READY,VER=" APP_FW_VERSION_STR);
+        Telemetry_RequestUrgent();
+    }
+    if (BspUsbCdc_ConsumeDisconnectEvent() != 0U)
+    {
+        MotionCmd_t stop_xy = { .type = MOTION_CMD_REM_HOLD_STOP, .from_remote = 1U };
+        MotionCmd_t stop_z  = { .type = MOTION_CMD_Z_HOLD_STOP,   .from_remote = 1U };
+        (void)Motion_DispatchCmd(&stop_xy, now);
+        (void)Motion_DispatchCmd(&stop_z, now);
+    }
 
     uint8_t b = 0U;
+    while (BspUsbCdc_ReadByte(&b) != 0U)
+    {
+        FeedLineRxByte(&s_usb_rx, HOST_CH_USB, b, now);
+    }
+    CheckLineRxTimeout(&s_usb_rx, HOST_CH_USB, now);
+
+    /* 2. 保留 USART2 通道并行兼容（可用于调试或外接串口上位机） */
+    BspUart_EnsureRxArmed(BSP_UART_ESP);
     while (BspUart_ReadByte(BSP_UART_ESP, &b) != 0U)
     {
-        char c = (char)b;
-        s_last_rx_byte_ms = now;
-
-        if ((c == '\n') || (c == '\r'))
-        {
-            if (s_line_len > 0U)
-            {
-                s_line_buf[s_line_len] = '\0';
-                HandleLine(s_line_buf, now);
-                s_line_len = 0U;
-            }
-        }
-        else if (s_line_len < (ESP_LINE_MAX_LEN - 1U))
-        {
-            s_line_buf[s_line_len++] = c;
-        }
-        else
-        {
-            s_line_len = 0U;
-        }
+        FeedLineRxByte(&s_uart_rx, HOST_CH_UART, b, now);
     }
-
-    if ((s_line_len > 0U) && ((now - s_last_rx_byte_ms) >= 60U))
-    {
-        s_line_buf[s_line_len] = '\0';
-        HandleLine(s_line_buf, now);
-        s_line_len = 0U;
-    }
+    CheckLineRxTimeout(&s_uart_rx, HOST_CH_UART, now);
 }

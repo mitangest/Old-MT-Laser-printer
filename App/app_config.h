@@ -96,12 +96,12 @@ extern "C" {
 
 /* 固件版本与 ESP32 文本通信协议版本 */
 #define APP_FW_VER_MAJOR            2U
-#define APP_FW_VER_MINOR            1U
+#define APP_FW_VER_MINOR            2U
 #define APP_FW_VER_PATCH            0U
 #define APP_FW_VERSION_U32          (((uint32_t)APP_FW_VER_MAJOR << 16) | \
                                      ((uint32_t)APP_FW_VER_MINOR << 8)  | \
                                      ((uint32_t)APP_FW_VER_PATCH))
-#define APP_FW_VERSION_STR          "2.1.0"
+#define APP_FW_VERSION_STR          "2.2.0"
 #define ESP_TEXT_PROTO_VER          2U
 
 #define ESP_LINE_MAX_LEN            192U
